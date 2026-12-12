@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>半拍 · 运营管理后台</title>
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='14' fill='%231c1b18'/%3E%3Ccircle cx='16' cy='16' r='5' fill='%23f6f4ee'/%3E%3C/svg%3E"
+    />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Noto+Serif+SC:wght@400;500;600&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div id="root">
+      <div class="boot-screen">
+        <div class="boot-orb" aria-hidden="true"></div>
+        <div class="boot-title">半拍 · 运营后台</div>
+        <div class="boot-sub">正在连接 Supabase 服务…</div>
+      </div>
+    </div>
+
+    <div class="drawer-mask" id="mask" aria-hidden="true"></div>
+    <aside class="drawer" id="drawer" aria-modal="true" role="dialog" aria-label="编辑抽屉"></aside>
+    <div class="modal-mask" id="modal-mask" aria-hidden="true"></div>
+    <div class="modal" id="modal" aria-modal="true" role="dialog" aria-label="确认操作"></div>
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+    <!-- 本地开发配置（已被 .gitignore 忽略，仅包含公开 URL 与 Publishable Key） -->
+    <script src="./config.local.js" onerror="void 0"></script>
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>

@@ -1,0 +1,2387 @@
+/* 半拍（Banpai）Supabase 真实运营后台 · 零构建 ESM */
+
+const CONFIG_STORAGE_KEY = 'banpai_admin_config_v1';
+const PRESET_TAGS = ['治愈', '放松', '助眠', '专注', '安静', '宁静'];
+
+const ICONS = {
+  dash: '<rect x="3.5" y="3.5" width="7" height="8" rx="1.8"/><rect x="13.5" y="12.5" width="7" height="8" rx="1.8"/><rect x="3.5" y="14.5" width="7" height="6" rx="1.8"/><rect x="13.5" y="3.5" width="7" height="6" rx="1.8"/>',
+  music: '<path d="M9 17.5V6.5l10-2V15"/><circle cx="6.5" cy="17.5" r="2.5"/><circle cx="16.5" cy="15" r="2.5"/>',
+  video: '<rect x="3.5" y="6" width="13" height="12" rx="2.5"/><path d="m16.5 10 4-2.5v9l-4-2.5"/>',
+  scene: '<circle cx="12" cy="12" r="4"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6 7 7M17 17l1.4 1.4M5.6 18.4 7 17M17 7l1.4-1.4"/>',
+  playlist: '<rect x="4" y="4" width="16" height="16" rx="3"/><circle cx="12" cy="12" r="3.4"/>',
+  quote: '<path d="M9.5 9H5.5v4h3.5a2 2 0 0 1-2 2H6M18.5 9h-4v4H18a2 2 0 0 1-2 2h-1"/>',
+  diary: '<path d="M19.5 4.5c-6 0-11.5 4-12.5 11l-2 4.5M7 15.5h6.5c3.5-2 5.5-6 6-11M9.5 12h6"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  search: '<circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.2 4.2"/>',
+  refresh: '<path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3L19.5 9M19.5 4.5V9H15"/>',
+  edit: '<path d="M14.5 5.5 18.5 9.5M4.5 19.5l1-4.5 10-10 4 4-10 10z"/>',
+  trash: '<path d="M4.5 7h15M9.5 7V4.5h5V7M6.5 7l1 13h9l1-13"/>',
+  x: '<path d="m6 6 12 12M18 6 6 18"/>',
+  copy: '<rect x="9" y="9" width="11" height="11" rx="2.4"/><path d="M6 15H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v1"/>',
+  logout: '<path d="M14 4.5H6.5a1 1 0 0 0-1 1v13a1 1 0 0 0 1 1H14M10 12h10m-3-3.5 3.5 3.5-3.5 3.5"/>',
+  gear: '<circle cx="12" cy="12" r="2.8"/><path d="M12 3.5v2.2M12 18.3v2.2M20.5 12h-2.2M5.7 12H3.5M18 6l-1.6 1.6M7.6 16.4 6 18M18 18l-1.6-1.6M7.6 7.6 6 6"/>',
+  upload: '<path d="M12 16V5m-5 5 5-5 5 5M4.5 19h15"/>',
+  check: '<path d="m5.5 12.5 4.2 4.2 8.8-9.2"/>',
+  up: '<path d="m6 14 6-6 6 6"/>',
+  down: '<path d="m6 10 6 6 6-6"/>',
+};
+
+const ic = (name, size = 17) =>
+  `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] || ''}</svg>`;
+
+const $ = (sel, el = document) => el.querySelector(sel);
+const $$ = (sel, el = document) => Array.from(el.querySelectorAll(sel));
+
+function esc(value) {
+  return String(value ?? '').replace(/[&<>"']/g, (c) => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#39;',
+  })[c]);
+}
+
+function isRemoteUrl(url) {
+  return typeof url === 'string' && /^https?:\/\/.+/i.test(url.trim());
+}
+
+function fmtTime(sec) {
+  const s = Math.max(0, Math.floor(Number(sec) || 0));
+  return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+}
+
+function fmtDateTime(iso) {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return String(iso);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  return `${y}-${m}-${day} ${hh}:${mm}`;
+}
+
+function fmtCount(n) {
+  const num = Number(n) || 0;
+  return num >= 10000 ? `${(num / 10000).toFixed(1)} 万` : num.toLocaleString('zh-CN');
+}
+
+function sanitizeFileName(name) {
+  const ext = name.includes('.') ? name.slice(name.lastIndexOf('.')).toLowerCase() : '';
+  const base = (name.includes('.') ? name.slice(0, name.lastIndexOf('.')) : name)
+    .toLowerCase()
+    .replace(/[^a-z0-9-_]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 36) || 'media';
+  return `${Date.now().toString(36)}-${base}${ext}`;
+}
+
+function slugId(prefix = 't') {
+  return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+}
+
+let toastTimer = null;
+function toast(message) {
+  const el = $('#toast');
+  if (!el) return;
+  el.textContent = message;
+  el.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('show'), 2600);
+}
+
+/* ---------------- 配置管理 ---------------- */
+function getEffectiveConfig() {
+  let saved = null;
+  try {
+    const raw = localStorage.getItem(CONFIG_STORAGE_KEY);
+    if (raw) saved = JSON.parse(raw);
+  } catch {
+    saved = null;
+  }
+  const fileCfg = window.BANPAI_ADMIN_CONFIG || {};
+  const url = (saved?.supabaseUrl || fileCfg.supabaseUrl || '').trim().replace(/\/+$/, '');
+  const anonKey = (saved?.supabaseAnonKey || fileCfg.supabaseAnonKey || '').trim();
+  const source = saved?.supabaseUrl ? 'localStorage' : fileCfg.supabaseUrl ? 'config.local.js' : 'none';
+  const valid =
+    Boolean(url) &&
+    /^https:\/\/.+\.supabase\.co$/i.test(url) &&
+    Boolean(anonKey) &&
+    !anonKey.includes('replace_with_your_key') &&
+    !anonKey.startsWith('sb_secret_');
+  return { url, anonKey, source, valid };
+}
+
+function saveLocalConfig(supabaseUrl, supabaseAnonKey) {
+  const cleanUrl = supabaseUrl.trim().replace(/\/+$/, '');
+  const cleanKey = supabaseAnonKey.trim();
+  if (!/^https:\/\/.+/i.test(cleanUrl)) {
+    throw new Error('Supabase URL 必须以 https:// 开头');
+  }
+  if (!cleanKey) {
+    throw new Error('请填写 Publishable Key / Anon Key');
+  }
+  if (/^sb_secret_/i.test(cleanKey) || cleanKey.includes('service_role')) {
+    throw new Error('禁止在浏览器后台中填写 service_role / sb_secret 私钥，请仅使用公开的 Publishable Key');
+  }
+  localStorage.setItem(
+    CONFIG_STORAGE_KEY,
+    JSON.stringify({ supabaseUrl: cleanUrl, supabaseAnonKey: cleanKey }),
+  );
+}
+
+/* ---------------- 全局状态 ---------------- */
+let createClientFn = null;
+let supabase = null;
+
+const state = {
+  config: getEffectiveConfig(),
+  session: null,
+  profile: null,
+  isAdmin: false,
+  authTab: 'login',
+  authMessage: null,
+  authLoading: false,
+  route: 'dashboard',
+  loadingData: false,
+  tracks: [],
+  scenes: [],
+  playlists: [],
+  playlistTracks: [],
+  quotes: [],
+  diaries: [],
+  // Filters
+  trackSearch: '',
+  trackScene: 'all',
+  trackPub: 'all',
+  trackVideo: 'all',
+  trackSort: 'sort_order',
+  playlistKind: 'all',
+  diaryFilter: 'all',
+};
+
+const ROUTES = [
+  { group: '总览', items: [['dashboard', '数据概览', 'dash']] },
+  {
+    group: '内容管理',
+    items: [
+      ['tracks', '歌曲管理', 'music'],
+      ['scenes', '首页场景', 'scene'],
+      ['playlists', '歌单与专辑', 'playlist'],
+      ['quotes', '每日诗句', 'quote'],
+    ],
+  },
+  { group: '社区运营', items: [['diary', '声音日记审核', 'diary']] },
+];
+
+const ROUTE_TITLES = Object.fromEntries(
+  ROUTES.flatMap((g) => g.items.map(([k, label]) => [k, [g.group, label]])),
+);
+
+/* ---------------- 加载 @supabase/supabase-js v2 ---------------- */
+async function loadSupabaseSdk() {
+  if (createClientFn) return createClientFn;
+  const sources = [
+    'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm',
+    'https://esm.sh/@supabase/supabase-js@2',
+  ];
+  let lastErr = null;
+  for (const src of sources) {
+    try {
+      const mod = await import(src);
+      if (typeof mod.createClient === 'function') {
+        createClientFn = mod.createClient;
+        return createClientFn;
+      }
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr || new Error('无法加载 @supabase/supabase-js v2');
+}
+
+function initSupabaseClient() {
+  state.config = getEffectiveConfig();
+  if (!state.config.valid || !createClientFn) {
+    supabase = null;
+    return false;
+  }
+  supabase = createClientFn(state.config.url, state.config.anonKey, {
+    auth: {
+      persistSession: true,
+      autoRefreshToken: true,
+      detectSessionInUrl: true,
+    },
+  });
+  return true;
+}
+
+/* ---------------- 数据拉取 ---------------- */
+async function checkAdminStatus() {
+  if (!supabase || !state.session?.user) {
+    state.profile = null;
+    state.isAdmin = false;
+    return false;
+  }
+  const { data, error } = await supabase
+    .from('profiles')
+    .select('id, nickname, is_admin, avatar_url')
+    .eq('id', state.session.user.id)
+    .maybeSingle();
+
+  if (error) {
+    state.profile = null;
+    state.isAdmin = false;
+    return false;
+  }
+  state.profile = data;
+  state.isAdmin = Boolean(data?.is_admin);
+  return state.isAdmin;
+}
+
+async function fetchAllData(showToastOnDone = false) {
+  if (!supabase || !state.isAdmin) return;
+  state.loadingData = true;
+  try {
+    const [tracksRes, scenesRes, playlistsRes, linksRes, quotesRes, diariesRes] = await Promise.all([
+      supabase.from('tracks').select('*').order('sort_order', { ascending: true }).order('updated_at', { ascending: false }),
+      supabase.from('scenes').select('*').order('sort_order', { ascending: true }),
+      supabase.from('playlists').select('*').in('kind', ['official', 'album']).order('sort_order', { ascending: true }),
+      supabase.from('playlist_tracks').select('*').order('position', { ascending: true }),
+      supabase.from('daily_quotes').select('*').order('publish_date', { ascending: false }),
+      supabase.from('diary_posts').select('*').order('created_at', { ascending: false }).limit(120),
+    ]);
+
+    const firstError = [tracksRes, scenesRes, playlistsRes, linksRes, quotesRes, diariesRes].find((r) => r.error)?.error;
+    if (firstError) {
+      toast(`同步失败：${firstError.message}`);
+    } else {
+      state.tracks = tracksRes.data || [];
+      state.scenes = scenesRes.data || [];
+      state.playlists = playlistsRes.data || [];
+      state.playlistTracks = linksRes.data || [];
+      state.quotes = quotesRes.data || [];
+      state.diaries = diariesRes.data || [];
+      if (showToastOnDone) toast('已从 Supabase 同步最新线上数据');
+    }
+  } finally {
+    state.loadingData = false;
+    renderApp();
+  }
+}
+
+/* ---------------- 上传至 Supabase Storage ---------------- */
+async function uploadToBucket(bucket, folder, file) {
+  if (!supabase) throw new Error('Supabase 未连接');
+  const path = `${folder}/${sanitizeFileName(file.name)}`;
+  const { error } = await supabase.storage.from(bucket).upload(path, file, {
+    cacheControl: '3600',
+    upsert: false,
+    contentType: file.type || undefined,
+  });
+  if (error) throw error;
+  const { data } = supabase.storage.from(bucket).getPublicUrl(path);
+  return { path, publicUrl: data.publicUrl };
+}
+
+function readAudioDurationSec(file) {
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(file);
+    const audio = document.createElement('audio');
+    audio.preload = 'metadata';
+    const cleanup = () => URL.revokeObjectURL(url);
+    audio.onloadedmetadata = () => {
+      const sec = Number.isFinite(audio.duration) ? Math.round(audio.duration) : 0;
+      cleanup();
+      resolve(sec);
+    };
+    audio.onerror = () => {
+      cleanup();
+      resolve(0);
+    };
+    audio.src = url;
+  });
+}
+
+/* ---------------- 抽屉 & 弹窗控制 ---------------- */
+function openDrawer(title, bodyHtml, footerHtml) {
+  const drawer = $('#drawer');
+  const mask = $('#mask');
+  drawer.innerHTML = `
+    <header>
+      <h3>${esc(title)}</h3>
+      <button class="btn ghost sm" type="button" id="drawer-close" aria-label="关闭抽屉">${ic('x', 18)}</button>
+    </header>
+    <div class="body">${bodyHtml}</div>
+    <footer>${footerHtml}</footer>
+  `;
+  drawer.classList.add('open');
+  mask.classList.add('open');
+  $('#drawer-close').onclick = closeDrawer;
+  mask.onclick = closeDrawer;
+}
+
+function closeDrawer() {
+  $('#drawer').classList.remove('open');
+  $('#mask').classList.remove('open');
+}
+
+function openConfirm({ title, message, confirmLabel = '确认删除', danger = true, onConfirm }) {
+  const modal = $('#modal');
+  const mask = $('#modal-mask');
+  modal.innerHTML = `
+    <h3>${esc(title)}</h3>
+    <p>${esc(message)}</p>
+    <div class="modal-foot">
+      <button class="btn" type="button" id="modal-cancel">取消</button>
+      <button class="btn ${danger ? 'accent' : 'primary'}" type="button" id="modal-ok">${esc(confirmLabel)}</button>
+    </div>
+  `;
+  const close = () => {
+    modal.classList.remove('open');
+    mask.classList.remove('open');
+  };
+  modal.classList.add('open');
+  mask.classList.add('open');
+  $('#modal-cancel').onclick = close;
+  mask.onclick = close;
+  $('#modal-ok').onclick = async () => {
+    const btn = $('#modal-ok');
+    btn.disabled = true;
+    btn.textContent = '处理中…';
+    try {
+      await onConfirm();
+      close();
+    } catch (err) {
+      toast(err.message || '操作失败');
+      btn.disabled = false;
+      btn.textContent = confirmLabel;
+    }
+  };
+}
+
+function openConfigDrawer() {
+  const cfg = getEffectiveConfig();
+  openDrawer(
+    'Supabase 连接配置',
+    `
+      <div class="auth-alert info">
+        仅需填写项目 URL 与公开的 <b>Publishable Key / Anon Key</b>，配置保存在当前浏览器 <code>localStorage</code>。切勿填写 <code>service_role</code> 或 <code>sb_secret_*</code> 私钥。
+      </div>
+      <div class="form-row">
+        <label>Supabase Project URL</label>
+        <input type="url" id="cfg-url" value="${esc(cfg.url)}" placeholder="https://fbxmpgwoazeqyjhebyja.supabase.co" />
+      </div>
+      <div class="form-row">
+        <label>Publishable Key (Anon Key)</label>
+        <input type="text" id="cfg-key" value="${esc(cfg.anonKey)}" placeholder="sb_publishable_..." />
+      </div>
+      <div class="muted" style="font-size:12px">当前配置来源：${esc(cfg.source)}</div>
+    `,
+    `
+      <button class="btn ghost" type="button" id="cfg-reset">恢复默认文件配置</button>
+      <button class="btn" type="button" id="cfg-cancel">取消</button>
+      <button class="btn primary" type="button" id="cfg-save">保存并重新连接</button>
+    `,
+  );
+
+  $('#cfg-cancel').onclick = closeDrawer;
+  $('#cfg-reset').onclick = () => {
+    localStorage.removeItem(CONFIG_STORAGE_KEY);
+    closeDrawer();
+    toast('已清除浏览器自定义配置');
+    bootstrap();
+  };
+  $('#cfg-save').onclick = () => {
+    try {
+      saveLocalConfig($('#cfg-url').value, $('#cfg-key').value);
+      closeDrawer();
+      toast('Supabase 配置已保存');
+      bootstrap();
+    } catch (err) {
+      toast(err.message);
+    }
+  };
+}
+
+/* ---------------- 缩略图工具 ---------------- */
+function renderThumb(url, label = '音', bg = '') {
+  if (isRemoteUrl(url)) {
+    return `<img class="thumb" src="${esc(url)}" alt="" loading="lazy" />`;
+  }
+  const char = (label || '音').trim().slice(0, 1);
+  const style = bg ? `background:linear-gradient(135deg, ${esc(bg)}55 0%, ${esc(bg)}cc 100%)` : '';
+  return `<div class="thumb-placeholder" style="${style}" title="本地内置资源">${esc(char)}</div>`;
+}
+
+function sceneNameById(sceneId) {
+  if (!sceneId) return '未分配';
+  return state.scenes.find((s) => s.id === sceneId)?.name || sceneId;
+}
+
+function sceneColorById(sceneId) {
+  return state.scenes.find((s) => s.id === sceneId)?.theme_color || '#C8DFD8';
+}
+
+/* ---------------- 视图 1：登录 / 非管理员提示 ---------------- */
+function renderAuthPage() {
+  const root = $('#root');
+  const cfg = state.config;
+
+  if (!cfg.valid) {
+    root.innerHTML = `
+      <div class="auth-page">
+        <div class="auth-card">
+          <div class="auth-brand">
+            <div class="brand-orb"></div>
+            <div>
+              <h1>半拍</h1>
+              <small>Supabase 运营后台 · 首次配置</small>
+            </div>
+          </div>
+          <div class="auth-alert warn">
+            未检测到有效的 Supabase 配置。请填写项目的公开 URL 与 Publishable Key，或复制 <code>admin/config.example.js</code> 为 <code>admin/config.local.js</code>。
+          </div>
+          <form id="setup-form" style="display:grid;gap:14px">
+            <div class="form-row">
+              <label>Supabase Project URL</label>
+              <input type="url" id="setup-url" value="${esc(cfg.url || 'https://fbxmpgwoazeqyjhebyja.supabase.co')}" required />
+            </div>
+            <div class="form-row">
+              <label>Publishable Key (Anon Key)</label>
+              <input type="text" id="setup-key" value="${esc(cfg.anonKey)}" placeholder="sb_publishable_..." required />
+            </div>
+            <button class="btn primary full" type="submit">保存配置并进入登录</button>
+          </form>
+        </div>
+      </div>
+    `;
+    $('#setup-form').onsubmit = (e) => {
+      e.preventDefault();
+      try {
+        saveLocalConfig($('#setup-url').value, $('#setup-key').value);
+        toast('配置已保存，正在连接 Supabase…');
+        bootstrap();
+      } catch (err) {
+        toast(err.message);
+      }
+    };
+    return;
+  }
+
+  const alertHtml = state.authMessage
+    ? `<div class="auth-alert ${esc(state.authMessage.type)}">${esc(state.authMessage.text)}</div>`
+    : '';
+
+  root.innerHTML = `
+    <div class="auth-page">
+      <div class="auth-card">
+        <div class="auth-brand">
+          <div class="brand-orb"></div>
+          <div>
+            <h1>半拍</h1>
+            <small>内容与氛围视频运营后台 · V3</small>
+          </div>
+        </div>
+
+        <div class="auth-tabs" role="tablist">
+          <button type="button" class="${state.authTab === 'login' ? 'on' : ''}" data-auth-tab="login">管理员登录</button>
+          <button type="button" class="${state.authTab === 'signup' ? 'on' : ''}" data-auth-tab="signup">注册账号</button>
+        </div>
+
+        ${alertHtml}
+
+        <form id="auth-form" style="display:grid;gap:14px">
+          <div class="form-row">
+            <label>管理员邮箱</label>
+            <input type="email" id="auth-email" placeholder="admin@banpai.app" autocomplete="email" required />
+          </div>
+          <div class="form-row">
+            <label>密码</label>
+            <input type="password" id="auth-password" placeholder="${state.authTab === 'signup' ? '至少 6 位密码' : '输入登录密码'}" autocomplete="${state.authTab === 'signup' ? 'new-password' : 'current-password'}" minlength="6" required />
+          </div>
+          ${
+            state.authTab === 'signup'
+              ? '<div class="muted" style="font-size:12px;line-height:1.6">注册成功后，系统会提示一条赋权 SQL，在 Supabase SQL Editor 执行一次即可获得管理员权限。</div>'
+              : ''
+          }
+          <button class="btn primary full" type="submit" ${state.authLoading ? 'disabled' : ''}>
+            ${state.authLoading ? '正在验证…' : state.authTab === 'login' ? '登录运营后台' : '注册并检查权限'}
+          </button>
+        </form>
+
+        <div class="auth-footer">
+          <span title="${esc(cfg.url)}">已连接：${esc(cfg.url.replace(/^https:\/\//, '').split('.')[0])}</span>
+          <button type="button" class="link-btn" id="btn-open-cfg">更改连接配置</button>
+        </div>
+      </div>
+    </div>
+  `;
+
+  $$('[data-auth-tab]').forEach((btn) => {
+    btn.onclick = () => {
+      state.authTab = btn.dataset.authTab;
+      state.authMessage = null;
+      renderAuthPage();
+    };
+  });
+
+  $('#btn-open-cfg').onclick = openConfigDrawer;
+
+  $('#auth-form').onsubmit = async (e) => {
+    e.preventDefault();
+    const email = $('#auth-email').value.trim();
+    const password = $('#auth-password').value;
+    state.authLoading = true;
+    state.authMessage = null;
+    renderAuthPage();
+    $('#auth-email').value = email;
+
+    try {
+      if (state.authTab === 'login') {
+        const { data, error } = await supabase.auth.signInWithPassword({ email, password });
+        if (error) throw error;
+        state.session = data.session;
+        await checkAdminStatus();
+        state.authLoading = false;
+        if (state.isAdmin) {
+          await fetchAllData();
+        } else {
+          renderApp();
+        }
+      } else {
+        const { data, error } = await supabase.auth.signUp({ email, password });
+        if (error) throw error;
+        state.authLoading = false;
+        if (data.session) {
+          state.session = data.session;
+          await checkAdminStatus();
+          renderApp();
+        } else {
+          state.authTab = 'login';
+          state.authMessage = {
+            type: 'good',
+            text: `账号 ${email} 已提交注册。如项目开启了邮箱验证，请先点击确认邮件后再登录，并在 Supabase SQL Editor 赋予管理员权限。`,
+          };
+          renderAuthPage();
+        }
+      }
+    } catch (err) {
+      state.authLoading = false;
+      state.authMessage = { type: 'error', text: err.message || '认证失败，请检查邮箱与密码' };
+      renderAuthPage();
+      $('#auth-email').value = email;
+    }
+  };
+}
+
+function renderNonAdminGate() {
+  const email = state.session?.user?.email || 'your-email@example.com';
+  const sql = `update public.profiles\nset is_admin = true\nwhere id = (select id from auth.users where email = '${email}');`;
+
+  $('#root').innerHTML = `
+    <div class="auth-page">
+      <div class="auth-card wide">
+        <div class="auth-brand">
+          <div class="brand-orb"></div>
+          <div>
+            <h1>当前账号非管理员</h1>
+            <small>已安全拦截管理台写权限 · RLS 已生效</small>
+          </div>
+        </div>
+
+        <div class="auth-alert warn">
+          当前已登录账号 <b>${esc(email)}</b> 尚未授予 <code>profiles.is_admin = true</code> 权限。为保障线上曲库与存储桶安全，只有管理员账号才能进入后台读写数据。
+        </div>
+
+        <div style="font-size:13px;color:var(--ink-2)">
+          请在 Supabase Dashboard → <b>SQL Editor</b> 中执行以下一行 SQL 完成赋权：
+        </div>
+        <pre class="sql-box" id="grant-sql">${esc(sql)}</pre>
+
+        <div style="display:flex;gap:10px;flex-wrap:wrap">
+          <button type="button" class="btn primary" id="btn-copy-sql">${ic('copy', 15)} 复制赋权 SQL</button>
+          <button type="button" class="btn" id="btn-recheck">${ic('refresh', 15)} 我已赋权，重新校验</button>
+          <button type="button" class="btn ghost" id="btn-signout-gate">${ic('logout', 15)} 退出登录</button>
+        </div>
+
+        <div class="auth-footer">
+          <span>项目：${esc(state.config.url)}</span>
+          <button type="button" class="link-btn" id="btn-cfg-gate">连接设置</button>
+        </div>
+      </div>
+    </div>
+  `;
+
+  $('#btn-copy-sql').onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(sql);
+      toast('赋权 SQL 已复制到剪贴板');
+    } catch {
+      toast('请手动选中上方 SQL 复制');
+    }
+  };
+
+  $('#btn-recheck').onclick = async () => {
+    const ok = await checkAdminStatus();
+    if (ok) {
+      toast('管理员权限已生效，欢迎回来');
+      await fetchAllData();
+    } else {
+      toast('仍未检测到 is_admin = true，请确认 SQL 已执行成功');
+    }
+  };
+
+  $('#btn-signout-gate').onclick = handleSignOut;
+  $('#btn-cfg-gate').onclick = openConfigDrawer;
+}
+
+async function handleSignOut() {
+  if (supabase) await supabase.auth.signOut();
+  state.session = null;
+  state.profile = null;
+  state.isAdmin = false;
+  state.authMessage = { type: 'info', text: '已安全退出登录' };
+  renderApp();
+}
+
+/* ---------------- 主工作台骨架 ---------------- */
+function renderWorkspace() {
+  const cur = ROUTE_TITLES[state.route] ? state.route : 'dashboard';
+  const [group, title] = ROUTE_TITLES[cur];
+  const email = state.session?.user?.email || '';
+  const nick = state.profile?.nickname || email.split('@')[0] || '管理员';
+  const pendingDiaries = state.diaries.filter((d) => d.moderation_status === 'pending').length;
+
+  const navHtml = ROUTES.map(
+    (g) => `
+      <div class="nav-group">
+        <span>${esc(g.group)}</span>
+        ${g.items
+          .map(([key, label, icon]) => {
+            let badge = '';
+            if (key === 'tracks') badge = `<span class="count">${state.tracks.length}</span>`;
+            if (key === 'diary' && pendingDiaries > 0) badge = `<span class="count">${pendingDiaries}</span>`;
+            return `<a href="#/${key}" class="${key === cur ? 'on' : ''}" data-route="${key}">${ic(icon, 16)}<span>${esc(label)}</span>${badge}</a>`;
+          })
+          .join('')}
+      </div>
+    `,
+  ).join('');
+
+  $('#root').innerHTML = `
+    <div class="shell">
+      <aside class="side">
+        <div class="brand">
+          <div class="brand-orb" aria-hidden="true"></div>
+          <div>
+            <b>半拍</b>
+            <small>Supabase 运营后台</small>
+          </div>
+        </div>
+        <nav class="nav" aria-label="主导航">${navHtml}</nav>
+        <div class="side-foot">
+          <div class="env-pill"><span class="dot"></span> 线上已直连</div>
+          <div class="muted" style="font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(state.config.url)}">
+            ${esc(state.config.url.replace(/^https:\/\//, ''))}
+          </div>
+          <div style="margin-top:8px;display:flex;gap:12px">
+            <button type="button" class="link-btn" id="side-cfg">连接配置</button>
+            <button type="button" class="link-btn" id="side-logout">退出登录</button>
+          </div>
+        </div>
+      </aside>
+
+      <div class="main">
+        <header class="top">
+          <div>
+            <div class="crumb">半拍运营台 / ${esc(group)}</div>
+            <h1>${esc(title)}</h1>
+          </div>
+          <div class="grow"></div>
+          <button type="button" class="btn sm" id="btn-sync-all" ${state.loadingData ? 'disabled' : ''}>
+            ${ic('refresh', 14)} ${state.loadingData ? '同步中…' : '刷新线上数据'}
+          </button>
+          <button type="button" class="btn primary sm" id="btn-quick-new-track">
+            ${ic('plus', 14)} 新增曲目
+          </button>
+          <div class="account-chip" title="${esc(email)}">
+            <div class="account-avatar">${esc(nick.slice(0, 1).toUpperCase())}</div>
+            <div>
+              <div style="font-weight:500;line-height:1.2">${esc(nick)}</div>
+              <div class="muted" style="font-size:11px;line-height:1.2">管理员</div>
+            </div>
+          </div>
+        </header>
+
+        <main class="content" id="view" tabindex="-1"></main>
+      </div>
+    </div>
+  `;
+
+  $$('[data-route]').forEach((a) => {
+    a.onclick = (e) => {
+      e.preventDefault();
+      const target = a.dataset.route;
+      location.hash = `#/${target}`;
+      state.route = target;
+      renderWorkspace();
+    };
+  });
+
+  $('#side-cfg').onclick = openConfigDrawer;
+  $('#side-logout').onclick = handleSignOut;
+  $('#btn-sync-all').onclick = () => fetchAllData(true);
+  $('#btn-quick-new-track').onclick = () => openTrackDrawer(null);
+
+  const view = $('#view');
+  if (cur === 'dashboard') renderDashboard(view);
+  else if (cur === 'tracks') renderTracksView(view);
+  else if (cur === 'scenes') renderScenesView(view);
+  else if (cur === 'playlists') renderPlaylistsView(view);
+  else if (cur === 'quotes') renderQuotesView(view);
+  else if (cur === 'diary') renderDiaryView(view);
+}
+
+/* ---------------- 页面 1：数据概览 ---------------- */
+function renderDashboard(el) {
+  const totalTracks = state.tracks.length;
+  const videoTracks = state.tracks.filter((t) => isRemoteUrl(t.video_url)).length;
+  const publishedTracks = state.tracks.filter((t) => t.is_published !== false && t.status === 'published').length;
+  const featuredTracks = state.tracks.filter((t) => t.is_featured).length;
+  const enabledScenes = state.scenes.filter((s) => s.is_enabled).length;
+  const totalPlaylists = state.playlists.length;
+  const totalDiaries = state.diaries.length;
+  const pendingDiaries = state.diaries.filter((d) => d.moderation_status === 'pending').length;
+
+  const recentTracks = [...state.tracks]
+    .sort((a, b) => Date.parse(b.updated_at || b.created_at || 0) - Date.parse(a.updated_at || a.created_at || 0))
+    .slice(0, 6);
+
+  const recentDiaries = state.diaries.slice(0, 4);
+
+  el.innerHTML = `
+    <div class="grid g-6">
+      <div class="card kpi clickable" data-go="tracks">
+        <div class="label"><span>线上曲目总数</span>${ic('music', 15)}</div>
+        <div class="value">${totalTracks}</div>
+        <div class="meta">精选 ${featuredTracks} 首 · VIP ${state.tracks.filter((t) => t.is_member_only).length} 首</div>
+      </div>
+      <div class="card kpi clickable" data-go="tracks">
+        <div class="label"><span>已配氛围视频</span>${ic('video', 15)}</div>
+        <div class="value">${videoTracks}</div>
+        <div class="meta">覆盖率 ${totalTracks ? Math.round((videoTracks / totalTracks) * 100) : 0}%（App 静音循环）</div>
+      </div>
+      <div class="card kpi clickable" data-go="tracks">
+        <div class="label"><span>已上架曲目</span>${ic('check', 15)}</div>
+        <div class="value">${publishedTracks}</div>
+        <div class="meta">下架 / 草稿 ${totalTracks - publishedTracks} 首</div>
+      </div>
+      <div class="card kpi clickable" data-go="scenes">
+        <div class="label"><span>首页沉浸场景</span>${ic('scene', 15)}</div>
+        <div class="value">${state.scenes.length}</div>
+        <div class="meta">当前启用 ${enabledScenes} 个</div>
+      </div>
+      <div class="card kpi clickable" data-go="playlists">
+        <div class="label"><span>歌单与专辑</span>${ic('playlist', 15)}</div>
+        <div class="value">${totalPlaylists}</div>
+        <div class="meta">官方 ${state.playlists.filter((p) => p.kind === 'official').length} · 专辑 ${state.playlists.filter((p) => p.kind === 'album').length}</div>
+      </div>
+      <div class="card kpi clickable" data-go="diary">
+        <div class="label"><span>声音日记</span>${ic('diary', 15)}</div>
+        <div class="value">${totalDiaries}</div>
+        <div class="meta">${pendingDiaries > 0 ? `待审核 ${pendingDiaries} 条` : '全部已处理'}</div>
+      </div>
+    </div>
+
+    <div class="grid g-2-1 mt">
+      <section class="card">
+        <div class="card-h">
+          <h2>最近更新曲目</h2>
+          <span class="sub">点击任意行直接进入编辑与上传氛围视频</span>
+          <div class="grow"></div>
+          <button type="button" class="btn sm" data-go="tracks">查看全部曲库</button>
+        </div>
+        <div class="card-b table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>曲目</th>
+                <th>场景</th>
+                <th>媒体状态</th>
+                <th>上架</th>
+                <th class="r">操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${recentTracks
+                .map(
+                  (t) => `
+                  <tr>
+                    <td>
+                      <div class="cell-media">
+                        ${renderThumb(t.cover_url, t.title, sceneColorById(t.scene_id))}
+                        <div>
+                          <b>${esc(t.title)}</b>
+                          <small>${esc(t.artist)}${t.instrument ? ` · ${esc(t.instrument)}` : ''}</small>
+                        </div>
+                      </div>
+                    </td>
+                    <td><span class="pill">${esc(sceneNameById(t.scene_id))}</span></td>
+                    <td>
+                      <div class="badges">
+                        ${isRemoteUrl(t.video_url) ? '<span class="pill dark">有视频</span>' : '<span class="pill">无视频</span>'}
+                        ${t.is_featured ? '<span class="pill coral">精选</span>' : ''}
+                        ${t.is_member_only ? '<span class="pill warn">VIP</span>' : ''}
+                      </div>
+                    </td>
+                    <td>
+                      ${t.is_published !== false && t.status === 'published' ? '<span class="pill good">已上架</span>' : '<span class="pill">已下架</span>'}
+                    </td>
+                    <td class="r">
+                      <button type="button" class="btn ghost sm" data-edit-track="${esc(t.id)}">${ic('edit', 14)} 编辑</button>
+                    </td>
+                  </tr>
+                `,
+                )
+                .join('')}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-h">
+          <h2>最新声音日记</h2>
+          <div class="grow"></div>
+          <button type="button" class="btn sm" data-go="diary">前往审核</button>
+        </div>
+        <div class="card-b" style="padding-top:8px">
+          ${
+            recentDiaries.length
+              ? recentDiaries
+                  .map(
+                    (d) => `
+                <div style="padding:12px 0;border-bottom:1px solid var(--line)">
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+                    <b style="font-size:13.5px">${esc(d.author_name)}</b>
+                    <span class="pill ${d.moderation_status === 'approved' ? 'good' : d.moderation_status === 'pending' ? 'warn' : 'bad'}">${esc(diaryStatusLabel(d.moderation_status))}</span>
+                  </div>
+                  <div style="margin-top:5px;font-size:13px;color:var(--ink-2);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">${esc(d.content)}</div>
+                  <div class="muted" style="font-size:11.5px;margin-top:5px">${esc(d.mood)} · ${fmtDateTime(d.created_at)}</div>
+                </div>
+              `,
+                  )
+                  .join('')
+              : '<div class="empty">暂无声音日记</div>'
+          }
+        </div>
+      </section>
+    </div>
+  `;
+
+  $$('[data-go]', el).forEach((node) => {
+    node.onclick = () => {
+      state.route = node.dataset.go;
+      location.hash = `#/${state.route}`;
+      renderWorkspace();
+    };
+  });
+  $$('[data-edit-track]', el).forEach((btn) => {
+    btn.onclick = () => {
+      const t = state.tracks.find((item) => item.id === btn.dataset.editTrack);
+      if (t) openTrackDrawer(t);
+    };
+  });
+}
+
+/* ---------------- 页面 2：歌曲管理（核心模块） ---------------- */
+function getFilteredTracks() {
+  const kw = state.trackSearch.trim().toLowerCase();
+  let list = state.tracks.filter((t) => {
+    if (kw) {
+      const hay = [t.title, t.subtitle, t.artist, t.instrument, ...(t.tags || [])].join(' ').toLowerCase();
+      if (!hay.includes(kw)) return false;
+    }
+    if (state.trackScene !== 'all' && (t.scene_id || '') !== state.trackScene) return false;
+    const isPub = t.is_published !== false && t.status === 'published';
+    if (state.trackPub === 'published' && !isPub) return false;
+    if (state.trackPub === 'draft' && isPub) return false;
+    const hasVideo = isRemoteUrl(t.video_url);
+    if (state.trackVideo === 'with_video' && !hasVideo) return false;
+    if (state.trackVideo === 'no_video' && hasVideo) return false;
+    return true;
+  });
+
+  if (state.trackSort === 'updated_at') {
+    list = [...list].sort((a, b) => Date.parse(b.updated_at || 0) - Date.parse(a.updated_at || 0));
+  } else if (state.trackSort === 'play_count') {
+    list = [...list].sort((a, b) => (Number(b.play_count) || 0) - (Number(a.play_count) || 0));
+  } else {
+    list = [...list].sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0));
+  }
+  return list;
+}
+
+function renderTracksView(el) {
+  const list = getFilteredTracks();
+
+  el.innerHTML = `
+    <div class="card">
+      <div class="card-b">
+        <div class="toolbar">
+          <label class="field">
+            ${ic('search', 15)}
+            <input type="text" id="trk-search" value="${esc(state.trackSearch)}" placeholder="搜索歌名、歌手、乐器…" />
+          </label>
+          <label class="field">
+            <span class="muted">场景</span>
+            <select id="trk-scene">
+              <option value="all" ${state.trackScene === 'all' ? 'selected' : ''}>全部场景</option>
+              ${state.scenes
+                .map((s) => `<option value="${esc(s.id)}" ${state.trackScene === s.id ? 'selected' : ''}>${esc(s.name)}</option>`)
+                .join('')}
+            </select>
+          </label>
+          <label class="field">
+            <span class="muted">状态</span>
+            <select id="trk-pub">
+              <option value="all" ${state.trackPub === 'all' ? 'selected' : ''}>全部状态</option>
+              <option value="published" ${state.trackPub === 'published' ? 'selected' : ''}>已上架</option>
+              <option value="draft" ${state.trackPub === 'draft' ? 'selected' : ''}>已下架</option>
+            </select>
+          </label>
+          <label class="field">
+            <span class="muted">氛围视频</span>
+            <select id="trk-video">
+              <option value="all" ${state.trackVideo === 'all' ? 'selected' : ''}>全部</option>
+              <option value="with_video" ${state.trackVideo === 'with_video' ? 'selected' : ''}>已有视频</option>
+              <option value="no_video" ${state.trackVideo === 'no_video' ? 'selected' : ''}>未配视频</option>
+            </select>
+          </label>
+          <label class="field">
+            <span class="muted">排序</span>
+            <select id="trk-sort">
+              <option value="sort_order" ${state.trackSort === 'sort_order' ? 'selected' : ''}>排序权重</option>
+              <option value="updated_at" ${state.trackSort === 'updated_at' ? 'selected' : ''}>最近更新</option>
+              <option value="play_count" ${state.trackSort === 'play_count' ? 'selected' : ''}>播放量</option>
+            </select>
+          </label>
+          <div class="grow"></div>
+          <button type="button" class="btn primary" id="trk-add">${ic('plus', 15)} 新建歌曲</button>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>曲目与副标题</th>
+                <th>创作者 / 乐器</th>
+                <th>所属场景</th>
+                <th>时长</th>
+                <th>心情标签</th>
+                <th>标识</th>
+                <th>权重</th>
+                <th>上架</th>
+                <th class="r">操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${
+                list.length
+                  ? list
+                      .map((t) => {
+                        const isPub = t.is_published !== false && t.status === 'published';
+                        const hasVideo = isRemoteUrl(t.video_url);
+                        return `
+                        <tr>
+                          <td>
+                            <div class="cell-media">
+                              ${renderThumb(t.cover_url, t.title, sceneColorById(t.scene_id))}
+                              <div>
+                                <b>${esc(t.title)}</b>
+                                <small>${esc(t.subtitle || t.description || '—')}</small>
+                              </div>
+                            </div>
+                          </td>
+                          <td>
+                            <div style="font-weight:500">${esc(t.artist || '—')}</div>
+                            <div class="muted" style="font-size:12px">${esc(t.instrument || '—')}</div>
+                          </td>
+                          <td><span class="pill">${esc(sceneNameById(t.scene_id))}</span></td>
+                          <td class="num">${fmtTime(t.duration_sec)}</td>
+                          <td>
+                            <div class="badges">
+                              ${(t.tags || []).map((tag) => `<span class="pill sky">${esc(tag)}</span>`).join('') || '<span class="muted">—</span>'}
+                            </div>
+                          </td>
+                          <td>
+                            <div class="badges">
+                              ${hasVideo ? '<span class="pill dark">有视频</span>' : ''}
+                              ${t.is_featured ? '<span class="pill coral">精选</span>' : ''}
+                              ${t.is_member_only ? '<span class="pill warn">VIP</span>' : ''}
+                              ${!hasVideo && !t.is_featured && !t.is_member_only ? '<span class="muted" style="font-size:12px">普通</span>' : ''}
+                            </div>
+                          </td>
+                          <td class="num muted">${t.sort_order ?? 0}</td>
+                          <td>
+                            <button
+                              type="button"
+                              class="switch ${isPub ? 'on' : ''}"
+                              data-toggle-pub="${esc(t.id)}"
+                              aria-label="切换上架状态"
+                              title="${isPub ? '点击下架' : '点击上架'}"
+                            ></button>
+                          </td>
+                          <td class="r">
+                            <div class="row-acts">
+                              <button type="button" class="btn ghost sm" data-edit-track="${esc(t.id)}">${ic('edit', 14)} 编辑</button>
+                              <button type="button" class="btn ghost sm bad" data-del-track="${esc(t.id)}">${ic('trash', 14)}</button>
+                            </div>
+                          </td>
+                        </tr>
+                      `;
+                      })
+                      .join('')
+                  : '<tr><td colspan="9"><div class="empty"><b>没有符合条件的曲目</b>试试调整筛选条件或点击右上角新建歌曲</div></td></tr>'
+              }
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  `;
+
+  $('#trk-search').oninput = (e) => {
+    state.trackSearch = e.target.value;
+    renderTracksView(el);
+    const input = $('#trk-search');
+    if (input) {
+      input.focus();
+      input.setSelectionRange(input.value.length, input.value.length);
+    }
+  };
+  $('#trk-scene').onchange = (e) => {
+    state.trackScene = e.target.value;
+    renderTracksView(el);
+  };
+  $('#trk-pub').onchange = (e) => {
+    state.trackPub = e.target.value;
+    renderTracksView(el);
+  };
+  $('#trk-video').onchange = (e) => {
+    state.trackVideo = e.target.value;
+    renderTracksView(el);
+  };
+  $('#trk-sort').onchange = (e) => {
+    state.trackSort = e.target.value;
+    renderTracksView(el);
+  };
+  $('#trk-add').onclick = () => openTrackDrawer(null);
+
+  $$('[data-toggle-pub]', el).forEach((btn) => {
+    btn.onclick = async () => {
+      const id = btn.dataset.togglePub;
+      const track = state.tracks.find((item) => item.id === id);
+      if (!track) return;
+      const nextPub = !(track.is_published !== false && track.status === 'published');
+      btn.disabled = true;
+      const { error } = await supabase
+        .from('tracks')
+        .update({ is_published: nextPub, status: nextPub ? 'published' : 'draft' })
+        .eq('id', id);
+      if (error) {
+        toast(`切换失败：${error.message}`);
+        btn.disabled = false;
+        return;
+      }
+      track.is_published = nextPub;
+      track.status = nextPub ? 'published' : 'draft';
+      toast(`《${track.title}》已${nextPub ? '上架' : '下架'}`);
+      renderTracksView(el);
+    };
+  });
+
+  $$('[data-edit-track]', el).forEach((btn) => {
+    btn.onclick = () => {
+      const track = state.tracks.find((item) => item.id === btn.dataset.editTrack);
+      if (track) openTrackDrawer(track);
+    };
+  });
+
+  $$('[data-del-track]', el).forEach((btn) => {
+    btn.onclick = () => {
+      const track = state.tracks.find((item) => item.id === btn.dataset.delTrack);
+      if (!track) return;
+      openConfirm({
+        title: `删除曲目《${track.title}》？`,
+        message: '此操作将从线上 Supabase 数据库永久删除该曲目及其歌单关联，App 下次同步后将不再显示。',
+        onConfirm: async () => {
+          const { error } = await supabase.from('tracks').delete().eq('id', track.id);
+          if (error) throw error;
+          state.tracks = state.tracks.filter((item) => item.id !== track.id);
+          toast(`已删除《${track.title}》`);
+          renderWorkspace();
+        },
+      });
+    };
+  });
+}
+
+/* ---------------- 新建 / 编辑歌曲抽屉 ---------------- */
+function openTrackDrawer(existing) {
+  const isEdit = Boolean(existing);
+  const draft = {
+    id: existing?.id || slugId('t'),
+    title: existing?.title || '',
+    subtitle: existing?.subtitle || '',
+    artist: existing?.artist || '',
+    instrument: existing?.instrument || '',
+    scene_id: existing?.scene_id || state.scenes[0]?.id || '',
+    tags: Array.isArray(existing?.tags) ? [...existing.tags] : ['治愈'],
+    duration_sec: existing?.duration_sec ?? 240,
+    sort_order: existing?.sort_order ?? state.tracks.length + 1,
+    is_member_only: Boolean(existing?.is_member_only),
+    is_featured: Boolean(existing?.is_featured),
+    is_published: existing ? existing.is_published !== false && existing.status === 'published' : true,
+    description: existing?.description || '',
+    audio_url: existing?.audio_url || '',
+    cover_url: existing?.cover_url || '',
+    video_url: existing?.video_url || '',
+    video_poster_url: existing?.video_poster_url || '',
+  };
+
+  const renderTagsChips = () => {
+    const allTags = Array.from(new Set([...PRESET_TAGS, ...draft.tags]));
+    return allTags
+      .map(
+        (tag) =>
+          `<button type="button" class="chip ${draft.tags.includes(tag) ? 'on' : ''}" data-tag-chip="${esc(tag)}">${esc(tag)}</button>`,
+      )
+      .join('');
+  };
+
+  openDrawer(
+    isEdit ? `编辑歌曲 · ${existing.title}` : '新建疗愈曲目',
+    `
+      <div class="form-section">
+        <div class="form-section-title">基础信息</div>
+        <div class="form-grid-2">
+          <div class="form-row">
+            <label>歌名 <span class="muted">必填</span></label>
+            <input type="text" id="f-title" value="${esc(draft.title)}" placeholder="例如：暮色湖畔" />
+          </div>
+          <div class="form-row">
+            <label>曲目 ID ${isEdit ? '<span class="muted">只读</span>' : '<span class="muted">可自定义</span>'}</label>
+            <input type="text" id="f-id" value="${esc(draft.id)}" ${isEdit ? 'readonly style="background:var(--surface-muted);color:var(--ink-3)"' : ''} />
+          </div>
+        </div>
+        <div class="form-row">
+          <label>副标题 / 一句短语</label>
+          <input type="text" id="f-subtitle" value="${esc(draft.subtitle)}" placeholder="例如：手碟独奏 · 林川" />
+        </div>
+        <div class="form-grid-2">
+          <div class="form-row">
+            <label>歌手 / 创作者</label>
+            <input type="text" id="f-artist" value="${esc(draft.artist)}" placeholder="例如：林川" />
+          </div>
+          <div class="form-row">
+            <label>乐器标签</label>
+            <input type="text" id="f-instrument" value="${esc(draft.instrument)}" placeholder="例如：手碟独奏、钢琴与海浪" />
+          </div>
+        </div>
+        <div class="form-grid-3">
+          <div class="form-row">
+            <label>所属场景</label>
+            <select id="f-scene">
+              <option value="">未分配</option>
+              ${state.scenes
+                .map((s) => `<option value="${esc(s.id)}" ${draft.scene_id === s.id ? 'selected' : ''}>${esc(s.name)}</option>`)
+                .join('')}
+            </select>
+          </div>
+          <div class="form-row">
+            <label>时长（秒） <span class="muted num" id="f-dur-fmt">${fmtTime(draft.duration_sec)}</span></label>
+            <input type="number" id="f-dur" min="0" value="${draft.duration_sec}" />
+          </div>
+          <div class="form-row">
+            <label>排序权重</label>
+            <input type="number" id="f-sort" value="${draft.sort_order}" />
+          </div>
+        </div>
+
+        <div class="form-row">
+          <label>心情标签（可多选或添加自定义标签）</label>
+          <div class="chips" id="f-tags-wrap">${renderTagsChips()}</div>
+          <div class="chip-custom-row">
+            <input type="text" id="f-tag-input" placeholder="输入自定义标签后点击添加" />
+            <button type="button" class="btn sm" id="f-tag-add">添加标签</button>
+          </div>
+        </div>
+
+        <div class="toggle-bar">
+          <div class="toggle-card">
+            <span>立即上架</span>
+            <button type="button" class="switch ${draft.is_published ? 'on' : ''}" id="sw-pub" aria-label="上架开关"></button>
+          </div>
+          <div class="toggle-card">
+            <span>今日精选</span>
+            <button type="button" class="switch ${draft.is_featured ? 'on' : ''}" id="sw-feat" aria-label="精选开关"></button>
+          </div>
+          <div class="toggle-card">
+            <span>VIP 专享</span>
+            <button type="button" class="switch ${draft.is_member_only ? 'on' : ''}" id="sw-vip" aria-label="VIP 开关"></button>
+          </div>
+        </div>
+      </div>
+
+      <div class="form-section">
+        <div class="form-section-title">歌曲详情介绍 / 创作故事</div>
+        <div class="form-row">
+          <label>将在 App 歌曲详情页 / 播放器完整呈现</label>
+          <textarea id="f-desc" placeholder="写下这首作品的录制背景、乐器质感与适合聆听的时刻…">${esc(draft.description)}</textarea>
+        </div>
+      </div>
+
+      <div class="form-section">
+        <div class="form-section-title">
+          <span>音频文件（audio 桶）</span>
+          <span class="muted" style="font-size:11.5px;font-family:var(--sans)">上传后自动识别真实时长</span>
+        </div>
+        <div class="dropzone" id="dz-audio">
+          <input type="file" id="up-audio" accept="audio/mpeg,audio/mp4,audio/x-m4a,audio/aac,audio/wav,audio/ogg,.mp3,.m4a,.wav,.aac,.ogg" />
+          <div class="dropzone-title">${ic('upload', 15)} 拖拽或点击上传音频（MP3 / M4A / WAV）</div>
+          <div class="dropzone-sub">直传 Supabase Storage audio 桶 · 上限 50MB</div>
+        </div>
+        <div id="st-audio"></div>
+        <div class="url-input-row">
+          <input type="text" id="f-audio-url" value="${esc(draft.audio_url)}" placeholder="https://... 或内置资源路径" />
+          <button type="button" class="btn sm ghost" id="clr-audio">清空</button>
+        </div>
+        <div id="pv-audio"></div>
+      </div>
+
+      <div class="form-section">
+        <div class="form-section-title">封面图（covers 桶）</div>
+        <div class="dropzone" id="dz-cover">
+          <input type="file" id="up-cover" accept="image/jpeg,image/png,image/webp,image/avif" />
+          <div class="dropzone-title">${ic('upload', 15)} 拖拽或点击上传封面图（JPG / PNG / WebP）</div>
+          <div class="dropzone-sub">直传 Supabase Storage covers 桶 · 建议正方形高清图</div>
+        </div>
+        <div id="st-cover"></div>
+        <div class="url-input-row">
+          <input type="text" id="f-cover-url" value="${esc(draft.cover_url)}" placeholder="https://... 或内置资源路径" />
+          <button type="button" class="btn sm ghost" id="clr-cover">清空</button>
+        </div>
+        <div id="pv-cover"></div>
+      </div>
+
+      <div class="form-section">
+        <div class="form-section-title">
+          <span>详情页静音循环氛围视频（videos 桶）</span>
+          <span class="pill dark">模式 1 · 静音画报</span>
+        </div>
+        <div class="dropzone" id="dz-video">
+          <input type="file" id="up-video" accept="video/mp4,video/quicktime,video/webm,.mp4,.mov,.webm" />
+          <div class="dropzone-title">${ic('video', 15)} 拖拽或点击上传氛围视频（MP4 / MOV / WebM）</div>
+          <div class="dropzone-sub">直传 Supabase Storage videos 桶 · 上限 100MB · App 端静音循环播放不打断音乐</div>
+        </div>
+        <div id="st-video"></div>
+        <div class="url-input-row">
+          <input type="text" id="f-video-url" value="${esc(draft.video_url)}" placeholder="氛围视频 URL（https://...）" />
+          <button type="button" class="btn sm ghost" id="clr-video">清空</button>
+        </div>
+        <div id="pv-video"></div>
+
+        <div class="form-row" style="margin-top:6px">
+          <label>视频首帧兜底封面图 URL（可选，留空自动使用歌曲封面）</label>
+          <div class="url-input-row">
+            <input type="text" id="f-poster-url" value="${esc(draft.video_poster_url)}" placeholder="https://...（可选）" />
+            <label class="btn sm" style="position:relative;overflow:hidden;cursor:pointer">
+              上传
+              <input type="file" id="up-poster" accept="image/jpeg,image/png,image/webp,image/avif" style="position:absolute;inset:0;opacity:0;cursor:pointer" />
+            </label>
+            <button type="button" class="btn sm ghost" id="clr-poster">清空</button>
+          </div>
+          <div id="st-poster"></div>
+        </div>
+      </div>
+    `,
+    `
+      <button type="button" class="btn" id="trk-cancel">取消</button>
+      <button type="button" class="btn primary" id="trk-save">${isEdit ? '保存并同步到线上' : '创建并发布'}</button>
+    `,
+  );
+
+  // Sync helpers
+  const refreshAudioPreview = () => {
+    const url = $('#f-audio-url').value.trim();
+    $('#pv-audio').innerHTML = isRemoteUrl(url)
+      ? `<audio class="audio-preview" controls preload="metadata" src="${esc(url)}"></audio>`
+      : url
+        ? `<div class="muted" style="font-size:12px">当前使用内置资源：<code>${esc(url)}</code>（上传新音频后可在线试听）</div>`
+        : '';
+  };
+
+  const refreshCoverPreview = () => {
+    const url = $('#f-cover-url').value.trim();
+    $('#pv-cover').innerHTML = isRemoteUrl(url)
+      ? `<div class="media-preview-row"><img class="cover-preview-box" src="${esc(url)}" alt="封面预览" /><div class="muted" style="font-size:12px;word-break:break-all">线上高清封面已就绪</div></div>`
+      : url
+        ? `<div class="muted" style="font-size:12px">内置封面路径：<code>${esc(url)}</code></div>`
+        : '';
+  };
+
+  const refreshVideoPreview = () => {
+    const url = $('#f-video-url').value.trim();
+    const poster = $('#f-poster-url').value.trim() || $('#f-cover-url').value.trim();
+    const title = $('#f-title').value.trim() || '未命名曲目';
+    const artist = $('#f-artist').value.trim() || '半拍音乐人';
+    if (isRemoteUrl(url)) {
+      $('#pv-video').innerHTML = `
+        <div class="ambient-video-stage">
+          <video autoplay muted loop playsinline ${isRemoteUrl(poster) ? `poster="${esc(poster)}"` : ''} src="${esc(url)}"></video>
+          <span class="ambient-video-badge">静音循环预览 · App 效果</span>
+          <div class="ambient-video-caption">
+            <b>${esc(title)}</b>
+            <small>${esc(artist)}</small>
+          </div>
+        </div>
+      `;
+    } else {
+      $('#pv-video').innerHTML = '<div class="muted" style="font-size:12px">未配置氛围视频时，App 歌曲详情页将优雅展示静态高清封面。</div>';
+    }
+  };
+
+  const bindTagEvents = () => {
+    $$('[data-tag-chip]', $('#f-tags-wrap')).forEach((chip) => {
+      chip.onclick = () => {
+        const tag = chip.dataset.tagChip;
+        if (draft.tags.includes(tag)) {
+          draft.tags = draft.tags.filter((t) => t !== tag);
+        } else {
+          draft.tags.push(tag);
+        }
+        $('#f-tags-wrap').innerHTML = renderTagsChips();
+        bindTagEvents();
+      };
+    });
+  };
+  bindTagEvents();
+
+  $('#f-tag-add').onclick = () => {
+    const val = $('#f-tag-input').value.trim();
+    if (!val) return;
+    if (!draft.tags.includes(val)) draft.tags.push(val);
+    $('#f-tag-input').value = '';
+    $('#f-tags-wrap').innerHTML = renderTagsChips();
+    bindTagEvents();
+  };
+
+  $('#f-dur').oninput = () => {
+    $('#f-dur-fmt').textContent = fmtTime($('#f-dur').value);
+  };
+
+  const bindToggle = (id, key) => {
+    const btn = $(id);
+    btn.onclick = () => {
+      draft[key] = !draft[key];
+      btn.classList.toggle('on', draft[key]);
+    };
+  };
+  bindToggle('#sw-pub', 'is_published');
+  bindToggle('#sw-feat', 'is_featured');
+  bindToggle('#sw-vip', 'is_member_only');
+
+  const wireDropzone = (dzSel, inputSel, onFile) => {
+    const dz = $(dzSel);
+    const input = $(inputSel);
+    ['dragenter', 'dragover'].forEach((evt) =>
+      dz.addEventListener(evt, (e) => {
+        e.preventDefault();
+        dz.classList.add('dragover');
+      }),
+    );
+    ['dragleave', 'drop'].forEach((evt) =>
+      dz.addEventListener(evt, (e) => {
+        e.preventDefault();
+        dz.classList.remove('dragover');
+      }),
+    );
+    dz.addEventListener('drop', (e) => {
+      const file = e.dataTransfer?.files?.[0];
+      if (file) onFile(file);
+    });
+    input.onchange = () => {
+      const file = input.files?.[0];
+      if (file) onFile(file);
+      input.value = '';
+    };
+  };
+
+  wireDropzone('#dz-audio', '#up-audio', async (file) => {
+    $('#st-audio').innerHTML = `<div class="upload-status">正在解析音频时长并上传 ${esc(file.name)}…</div>`;
+    try {
+      const sec = await readAudioDurationSec(file);
+      if (sec > 0) {
+        $('#f-dur').value = sec;
+        $('#f-dur-fmt').textContent = fmtTime(sec);
+      }
+      const { publicUrl } = await uploadToBucket('audio', 'tracks', file);
+      $('#f-audio-url').value = publicUrl;
+      $('#st-audio').innerHTML = `<div class="upload-status ok">音频上传成功${sec > 0 ? `，已自动回填时长 ${fmtTime(sec)}` : ''}</div>`;
+      refreshAudioPreview();
+    } catch (err) {
+      $('#st-audio').innerHTML = `<div class="upload-status err">上传失败：${esc(err.message)}</div>`;
+    }
+  });
+
+  wireDropzone('#dz-cover', '#up-cover', async (file) => {
+    $('#st-cover').innerHTML = `<div class="upload-status">正在上传封面 ${esc(file.name)}…</div>`;
+    try {
+      const { publicUrl } = await uploadToBucket('covers', 'tracks', file);
+      $('#f-cover-url').value = publicUrl;
+      $('#st-cover').innerHTML = '<div class="upload-status ok">封面上传成功</div>';
+      refreshCoverPreview();
+      refreshVideoPreview();
+    } catch (err) {
+      $('#st-cover').innerHTML = `<div class="upload-status err">上传失败：${esc(err.message)}</div>`;
+    }
+  });
+
+  wireDropzone('#dz-video', '#up-video', async (file) => {
+    $('#st-video').innerHTML = `<div class="upload-status">正在上传氛围视频 ${esc(file.name)}（${(file.size / 1024 / 1024).toFixed(1)} MB）…</div>`;
+    try {
+      const { publicUrl } = await uploadToBucket('videos', 'tracks', file);
+      $('#f-video-url').value = publicUrl;
+      $('#st-video').innerHTML = '<div class="upload-status ok">氛围视频上传成功，下方已开启静音循环预览</div>';
+      refreshVideoPreview();
+    } catch (err) {
+      $('#st-video').innerHTML = `<div class="upload-status err">上传失败：${esc(err.message)}</div>`;
+    }
+  });
+
+  $('#up-poster').onchange = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    $('#st-poster').innerHTML = `<div class="upload-status">正在上传视频首帧图…</div>`;
+    try {
+      const { publicUrl } = await uploadToBucket('covers', 'video-posters', file);
+      $('#f-poster-url').value = publicUrl;
+      $('#st-poster').innerHTML = '<div class="upload-status ok">首帧图上传成功</div>';
+      refreshVideoPreview();
+    } catch (err) {
+      $('#st-poster').innerHTML = `<div class="upload-status err">上传失败：${esc(err.message)}</div>`;
+    }
+    e.target.value = '';
+  };
+
+  $('#f-audio-url').oninput = refreshAudioPreview;
+  $('#f-cover-url').oninput = () => {
+    refreshCoverPreview();
+    refreshVideoPreview();
+  };
+  $('#f-video-url').oninput = refreshVideoPreview;
+  $('#f-poster-url').oninput = refreshVideoPreview;
+  $('#f-title').oninput = refreshVideoPreview;
+  $('#f-artist').oninput = refreshVideoPreview;
+
+  $('#clr-audio').onclick = () => {
+    $('#f-audio-url').value = '';
+    refreshAudioPreview();
+  };
+  $('#clr-cover').onclick = () => {
+    $('#f-cover-url').value = '';
+    refreshCoverPreview();
+    refreshVideoPreview();
+  };
+  $('#clr-video').onclick = () => {
+    $('#f-video-url').value = '';
+    refreshVideoPreview();
+  };
+  $('#clr-poster').onclick = () => {
+    $('#f-poster-url').value = '';
+    refreshVideoPreview();
+  };
+
+  refreshAudioPreview();
+  refreshCoverPreview();
+  refreshVideoPreview();
+
+  $('#trk-cancel').onclick = closeDrawer;
+  $('#trk-save').onclick = async () => {
+    const title = $('#f-title').value.trim();
+    const id = $('#f-id').value.trim();
+    if (!title) {
+      toast('请填写歌名');
+      $('#f-title').focus();
+      return;
+    }
+    if (!id) {
+      toast('请填写曲目 ID');
+      return;
+    }
+
+    const payload = {
+      id,
+      title,
+      subtitle: $('#f-subtitle').value.trim(),
+      artist: $('#f-artist').value.trim(),
+      instrument: $('#f-instrument').value.trim(),
+      scene_id: $('#f-scene').value || null,
+      tags: draft.tags,
+      duration_sec: Math.max(0, Number.parseInt($('#f-dur').value, 10) || 0),
+      sort_order: Number.parseInt($('#f-sort').value, 10) || 0,
+      is_member_only: draft.is_member_only,
+      is_featured: draft.is_featured,
+      is_published: draft.is_published,
+      status: draft.is_published ? 'published' : 'draft',
+      description: $('#f-desc').value.trim(),
+      audio_url: $('#f-audio-url').value.trim() || null,
+      cover_url: $('#f-cover-url').value.trim() || null,
+      video_url: $('#f-video-url').value.trim() || null,
+      video_poster_url: $('#f-poster-url').value.trim() || null,
+    };
+
+    const btn = $('#trk-save');
+    btn.disabled = true;
+    btn.textContent = '保存中…';
+    try {
+      const res = isEdit
+        ? await supabase.from('tracks').update(payload).eq('id', existing.id).select().single()
+        : await supabase.from('tracks').insert(payload).select().single();
+      if (res.error) throw res.error;
+      closeDrawer();
+      toast(isEdit ? `《${title}》已更新并同步至线上` : `《${title}》已创建`);
+      await fetchAllData();
+    } catch (err) {
+      toast(`保存失败：${err.message}`);
+      btn.disabled = false;
+      btn.textContent = isEdit ? '保存并同步到线上' : '创建并发布';
+    }
+  };
+}
+
+/* ---------------- 页面 3：首页场景管理 ---------------- */
+function renderScenesView(el) {
+  el.innerHTML = `
+    <div class="scene-grid">
+      ${state.scenes
+        .map((s) => {
+          const defTrack = state.tracks.find((t) => t.id === s.default_track_id);
+          const bgStyle = isRemoteUrl(s.cover_url)
+            ? `background-image:url('${esc(s.cover_url)}')`
+            : `background:linear-gradient(135deg, ${esc(s.theme_color || '#C8DFD8')} 0%, #3a4654 100%)`;
+          return `
+            <article class="card scene-card">
+              <div class="scene-banner" style="${bgStyle}">
+                <div class="scene-banner-top">
+                  <span class="pill" style="background:rgba(255,255,255,0.88);color:#141518">
+                    <span class="scene-color-dot" style="background:${esc(s.theme_color || '#C8DFD8')}"></span>
+                    ${esc(s.theme_color || '#C8DFD8')}
+                  </span>
+                  <span class="pill ${s.is_enabled ? 'good' : ''}">${s.is_enabled ? '已启用' : '已停用'}</span>
+                </div>
+                <h3>${esc(s.name)} <span style="font-size:12px;opacity:0.75;font-family:var(--sans)">#${s.sort_order}</span></h3>
+              </div>
+              <div class="scene-body">
+                <p class="scene-poem">${(s.poem || []).map((line) => esc(line)).join('<br />') || '<span class="muted">暂无诗句</span>'}</p>
+                <div class="muted" style="font-size:12px">
+                  默认曲目：<b>${esc(defTrack ? defTrack.title : s.default_track_id || '未设置')}</b>
+                </div>
+                <div class="scene-foot">
+                  <span class="muted" style="font-size:11.5px">环境声键：<code>${esc(s.ambient_key)}</code></span>
+                  <button type="button" class="btn sm" data-edit-scene="${esc(s.id)}">${ic('edit', 13)} 编辑场景</button>
+                </div>
+              </div>
+            </article>
+          `;
+        })
+        .join('')}
+    </div>
+  `;
+
+  $$('[data-edit-scene]', el).forEach((btn) => {
+    btn.onclick = () => {
+      const scene = state.scenes.find((s) => s.id === btn.dataset.editScene);
+      if (scene) openSceneDrawer(scene);
+    };
+  });
+}
+
+function openSceneDrawer(scene) {
+  let enabled = Boolean(scene.is_enabled);
+  openDrawer(
+    `编辑场景 · ${scene.name}`,
+    `
+      <div class="form-section">
+        <div class="form-grid-2">
+          <div class="form-row">
+            <label>场景名称</label>
+            <input type="text" id="sc-name" value="${esc(scene.name)}" />
+          </div>
+          <div class="form-row">
+            <label>排序权重</label>
+            <input type="number" id="sc-sort" value="${scene.sort_order ?? 0}" />
+          </div>
+        </div>
+        <div class="form-row">
+          <label>场景诗句（每行一句，建议 2 行）</label>
+          <textarea id="sc-poem">${esc((scene.poem || []).join('\n'))}</textarea>
+        </div>
+        <div class="form-grid-2">
+          <div class="form-row">
+            <label>主题色</label>
+            <div style="display:flex;gap:8px;align-items:center">
+              <input type="color" id="sc-color-pick" value="${esc(scene.theme_color || '#C8DFD8')}" style="width:42px;height:38px;border:1px solid var(--line-2);border-radius:10px;padding:2px;background:#fff;cursor:pointer" />
+              <input type="text" id="sc-color" value="${esc(scene.theme_color || '#C8DFD8')}" />
+            </div>
+          </div>
+          <div class="form-row">
+            <label>默认关联歌曲</label>
+            <select id="sc-track">
+              <option value="">未关联</option>
+              ${state.tracks
+                .map((t) => `<option value="${esc(t.id)}" ${scene.default_track_id === t.id ? 'selected' : ''}>${esc(t.title)} · ${esc(t.artist)}</option>`)
+                .join('')}
+            </select>
+          </div>
+        </div>
+        <div class="toggle-card">
+          <span>首页启用展示</span>
+          <button type="button" class="switch ${enabled ? 'on' : ''}" id="sc-enabled"></button>
+        </div>
+      </div>
+
+      <div class="form-section">
+        <div class="form-section-title">场景背景图（covers 桶）</div>
+        <div class="dropzone" id="dz-scene-bg">
+          <input type="file" id="up-scene-bg" accept="image/jpeg,image/png,image/webp,image/avif" />
+          <div class="dropzone-title">${ic('upload', 15)} 点击或拖拽上传场景高清背景图</div>
+          <div class="dropzone-sub">直传 Supabase Storage covers 桶</div>
+        </div>
+        <div id="st-scene-bg"></div>
+        <div class="url-input-row">
+          <input type="text" id="sc-cover" value="${esc(scene.cover_url || '')}" placeholder="https://... 或内置路径" />
+          <button type="button" class="btn sm ghost" id="clr-sc-cover">清空</button>
+        </div>
+        <div id="pv-sc-cover"></div>
+      </div>
+    `,
+    `
+      <button type="button" class="btn" id="sc-cancel">取消</button>
+      <button type="button" class="btn primary" id="sc-save">保存场景</button>
+    `,
+  );
+
+  $('#sc-enabled').onclick = () => {
+    enabled = !enabled;
+    $('#sc-enabled').classList.toggle('on', enabled);
+  };
+  $('#sc-color-pick').oninput = (e) => ($('#sc-color').value = e.target.value);
+  $('#sc-color').oninput = (e) => {
+    if (/^#[0-9a-fA-F]{6}$/.test(e.target.value)) $('#sc-color-pick').value = e.target.value;
+  };
+
+  const renderPreview = () => {
+    const url = $('#sc-cover').value.trim();
+    $('#pv-sc-cover').innerHTML = isRemoteUrl(url)
+      ? `<img src="${esc(url)}" style="width:100%;max-height:160px;object-fit:cover;border-radius:14px;border:1px solid var(--line)" alt="场景背景预览" />`
+      : url
+        ? `<div class="muted" style="font-size:12px">当前内置路径：<code>${esc(url)}</code></div>`
+        : '';
+  };
+  renderPreview();
+  $('#sc-cover').oninput = renderPreview;
+  $('#clr-sc-cover').onclick = () => {
+    $('#sc-cover').value = '';
+    renderPreview();
+  };
+
+  $('#up-scene-bg').onchange = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    $('#st-scene-bg').innerHTML = '<div class="upload-status">正在上传背景图…</div>';
+    try {
+      const { publicUrl } = await uploadToBucket('covers', 'scenes', file);
+      $('#sc-cover').value = publicUrl;
+      $('#st-scene-bg').innerHTML = '<div class="upload-status ok">背景图上传成功</div>';
+      renderPreview();
+    } catch (err) {
+      $('#st-scene-bg').innerHTML = `<div class="upload-status err">上传失败：${esc(err.message)}</div>`;
+    }
+    e.target.value = '';
+  };
+
+  $('#sc-cancel').onclick = closeDrawer;
+  $('#sc-save').onclick = async () => {
+    const poem = $('#sc-poem')
+      .value.split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean);
+    const btn = $('#sc-save');
+    btn.disabled = true;
+    btn.textContent = '保存中…';
+    const { error } = await supabase
+      .from('scenes')
+      .update({
+        name: $('#sc-name').value.trim() || scene.name,
+        poem,
+        theme_color: $('#sc-color').value.trim() || '#C8DFD8',
+        default_track_id: $('#sc-track').value || null,
+        cover_url: $('#sc-cover').value.trim() || null,
+        sort_order: Number.parseInt($('#sc-sort').value, 10) || 0,
+        is_enabled: enabled,
+      })
+      .eq('id', scene.id);
+
+    if (error) {
+      toast(`保存失败：${error.message}`);
+      btn.disabled = false;
+      btn.textContent = '保存场景';
+      return;
+    }
+    closeDrawer();
+    toast(`场景「${$('#sc-name').value.trim()}」已更新`);
+    await fetchAllData();
+  };
+}
+
+/* ---------------- 页面 4：歌单与专辑管理 ---------------- */
+function tracksForPlaylist(playlistId) {
+  return state.playlistTracks
+    .filter((l) => l.playlist_id === playlistId)
+    .sort((a, b) => a.position - b.position)
+    .map((l) => l.track_id);
+}
+
+function renderPlaylistsView(el) {
+  const list = state.playlists.filter((p) => state.playlistKind === 'all' || p.kind === state.playlistKind);
+
+  el.innerHTML = `
+    <div class="toolbar">
+      <div class="seg">
+        <button type="button" class="${state.playlistKind === 'all' ? 'on' : ''}" data-pkind="all">全部 (${state.playlists.length})</button>
+        <button type="button" class="${state.playlistKind === 'official' ? 'on' : ''}" data-pkind="official">官方歌单</button>
+        <button type="button" class="${state.playlistKind === 'album' ? 'on' : ''}" data-pkind="album">精选专辑</button>
+      </div>
+      <div class="grow"></div>
+      <button type="button" class="btn primary" id="pl-add">${ic('plus', 15)} 新建歌单 / 专辑</button>
+    </div>
+
+    <div class="playlist-grid">
+      ${list
+        .map((p) => {
+          const trackIds = tracksForPlaylist(p.id);
+          const hasImg = isRemoteUrl(p.cover_url);
+          return `
+            <article class="card playlist-tile">
+              <div class="playlist-cover" style="${hasImg ? `background-image:url('${esc(p.cover_url)}')` : 'background:linear-gradient(135deg,#e7eef6,#dfece6)'}">
+                ${hasImg ? '' : `<div class="playlist-cover-label">${esc(p.title.slice(0, 2))}</div>`}
+                <span class="pill" style="background:rgba(255,255,255,0.9);color:#141518">${p.kind === 'album' ? '专辑' : '官方歌单'}</span>
+                <span class="pill ${p.is_public ? 'good' : ''}">${p.is_public ? '公开' : '隐藏'}</span>
+              </div>
+              <div class="body">
+                <h3>${esc(p.title)}</h3>
+                <p class="desc">${esc(p.description || p.suits || '暂无简介')}</p>
+                <div class="muted" style="font-size:12px">包含 ${trackIds.length} 首曲目 · 收藏 ${fmtCount(p.save_count)}</div>
+                <div class="foot">
+                  <button type="button" class="btn sm" data-edit-pl="${esc(p.id)}">${ic('edit', 13)} 编辑与排曲</button>
+                  <button type="button" class="btn ghost sm bad" data-del-pl="${esc(p.id)}">${ic('trash', 14)}</button>
+                </div>
+              </div>
+            </article>
+          `;
+        })
+        .join('')}
+    </div>
+  `;
+
+  $$('[data-pkind]', el).forEach((btn) => {
+    btn.onclick = () => {
+      state.playlistKind = btn.dataset.pkind;
+      renderPlaylistsView(el);
+    };
+  });
+  $('#pl-add').onclick = () => openPlaylistDrawer(null);
+  $$('[data-edit-pl]', el).forEach((btn) => {
+    btn.onclick = () => {
+      const p = state.playlists.find((item) => item.id === btn.dataset.editPl);
+      if (p) openPlaylistDrawer(p);
+    };
+  });
+  $$('[data-del-pl]', el).forEach((btn) => {
+    btn.onclick = () => {
+      const p = state.playlists.find((item) => item.id === btn.dataset.delPl);
+      if (!p) return;
+      openConfirm({
+        title: `删除「${p.title}」？`,
+        message: '将同时移除该歌单的曲目关联（不会删除歌曲本体）。',
+        onConfirm: async () => {
+          const { error } = await supabase.from('playlists').delete().eq('id', p.id);
+          if (error) throw error;
+          toast(`已删除「${p.title}」`);
+          await fetchAllData();
+        },
+      });
+    };
+  });
+}
+
+function openPlaylistDrawer(existing) {
+  const isEdit = Boolean(existing);
+  let selectedIds = existing ? [...tracksForPlaylist(existing.id)] : [];
+  let isPublic = existing ? Boolean(existing.is_public) : true;
+
+  openDrawer(
+    isEdit ? `编辑歌单 · ${existing.title}` : '新建歌单 / 专辑',
+    `
+      <div class="form-section">
+        <div class="form-grid-2">
+          <div class="form-row">
+            <label>名称</label>
+            <input type="text" id="pl-title" value="${esc(existing?.title || '')}" placeholder="例如：午后咖啡馆的雨" />
+          </div>
+          <div class="form-row">
+            <label>类型</label>
+            <select id="pl-kind">
+              <option value="official" ${(existing?.kind || 'official') === 'official' ? 'selected' : ''}>官方歌单 (official)</option>
+              <option value="album" ${existing?.kind === 'album' ? 'selected' : ''}>精选专辑 (album)</option>
+            </select>
+          </div>
+        </div>
+        <div class="form-grid-2">
+          <div class="form-row">
+            <label>创作者（专辑可填）</label>
+            <input type="text" id="pl-artist" value="${esc(existing?.artist || '')}" placeholder="可选" />
+          </div>
+          <div class="form-row">
+            <label>排序权重</label>
+            <input type="number" id="pl-sort" value="${existing?.sort_order ?? state.playlists.length + 1}" />
+          </div>
+        </div>
+        <div class="form-row">
+          <label>适用场景标签</label>
+          <input type="text" id="pl-suits" value="${esc(existing?.suits || '')}" placeholder="例如：睡前 · 阅读 · 独处" />
+        </div>
+        <div class="form-row">
+          <label>简介</label>
+          <textarea id="pl-desc">${esc(existing?.description || '')}</textarea>
+        </div>
+        <div class="toggle-card">
+          <span>在 App 公开展示</span>
+          <button type="button" class="switch ${isPublic ? 'on' : ''}" id="pl-public"></button>
+        </div>
+      </div>
+
+      <div class="form-section">
+        <div class="form-section-title">歌单封面（covers 桶）</div>
+        <div class="dropzone" id="dz-pl-cover">
+          <input type="file" id="up-pl-cover" accept="image/jpeg,image/png,image/webp,image/avif" />
+          <div class="dropzone-title">${ic('upload', 15)} 点击上传歌单封面</div>
+        </div>
+        <div id="st-pl-cover"></div>
+        <div class="url-input-row">
+          <input type="text" id="pl-cover" value="${esc(existing?.cover_url || '')}" placeholder="https://... 或内置路径" />
+          <button type="button" class="btn sm ghost" id="clr-pl-cover">清空</button>
+        </div>
+      </div>
+
+      <div class="form-section">
+        <div class="form-section-title">
+          <span>歌单内曲目与排序</span>
+          <span class="muted" style="font-size:12px;font-family:var(--sans)" id="pl-count"></span>
+        </div>
+        <div id="pl-selected-wrap" class="track-picker"></div>
+        <div class="muted" style="font-size:12px">点击下方曲目加入歌单：</div>
+        <div id="pl-pool-wrap" class="track-picker"></div>
+      </div>
+    `,
+    `
+      <button type="button" class="btn" id="pl-cancel">取消</button>
+      <button type="button" class="btn primary" id="pl-save">保存歌单与曲目</button>
+    `,
+  );
+
+  $('#pl-public').onclick = () => {
+    isPublic = !isPublic;
+    $('#pl-public').classList.toggle('on', isPublic);
+  };
+
+  $('#up-pl-cover').onchange = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    $('#st-pl-cover').innerHTML = '<div class="upload-status">正在上传封面…</div>';
+    try {
+      const { publicUrl } = await uploadToBucket('covers', 'playlists', file);
+      $('#pl-cover').value = publicUrl;
+      $('#st-pl-cover').innerHTML = '<div class="upload-status ok">封面上传成功</div>';
+    } catch (err) {
+      $('#st-pl-cover').innerHTML = `<div class="upload-status err">${esc(err.message)}</div>`;
+    }
+    e.target.value = '';
+  };
+  $('#clr-pl-cover').onclick = () => ($('#pl-cover').value = '');
+
+  const renderTrackSelectors = () => {
+    $('#pl-count').textContent = `已选 ${selectedIds.length} 首`;
+    const selectedWrap = $('#pl-selected-wrap');
+    if (selectedIds.length === 0) {
+      selectedWrap.innerHTML = '<div class="muted" style="padding:14px;text-align:center;font-size:12.5px">尚未加入任何曲目</div>';
+    } else {
+      selectedWrap.innerHTML = selectedIds
+        .map((id, idx) => {
+          const t = state.tracks.find((item) => item.id === id);
+          return `
+            <div class="track-picker-row">
+              <span class="num muted" style="width:20px">${idx + 1}</span>
+              <div class="meta">
+                <b>${esc(t?.title || id)}</b>
+                <small>${esc(t?.artist || '')}</small>
+              </div>
+              <button type="button" class="btn ghost sm" data-mv-up="${idx}" ${idx === 0 ? 'disabled' : ''}>${ic('up', 13)}</button>
+              <button type="button" class="btn ghost sm" data-mv-dn="${idx}" ${idx === selectedIds.length - 1 ? 'disabled' : ''}>${ic('down', 13)}</button>
+              <button type="button" class="btn ghost sm bad" data-rm-tr="${esc(id)}">${ic('x', 13)}</button>
+            </div>
+          `;
+        })
+        .join('');
+    }
+
+    const pool = state.tracks.filter((t) => !selectedIds.includes(t.id));
+    $('#pl-pool-wrap').innerHTML = pool.length
+      ? pool
+          .map(
+            (t) => `
+          <div class="track-picker-row">
+            <div class="meta">
+              <b>${esc(t.title)}</b>
+              <small>${esc(t.artist)} · ${esc(t.instrument)}</small>
+            </div>
+            <button type="button" class="btn sm" data-add-tr="${esc(t.id)}">${ic('plus', 13)} 添加</button>
+          </div>
+        `,
+          )
+          .join('')
+      : '<div class="muted" style="padding:14px;text-align:center;font-size:12.5px">全部曲目均已加入</div>';
+
+    $$('[data-mv-up]', selectedWrap).forEach((b) => {
+      b.onclick = () => {
+        const i = Number(b.dataset.mvUp);
+        if (i > 0) {
+          [selectedIds[i - 1], selectedIds[i]] = [selectedIds[i], selectedIds[i - 1]];
+          renderTrackSelectors();
+        }
+      };
+    });
+    $$('[data-mv-dn]', selectedWrap).forEach((b) => {
+      b.onclick = () => {
+        const i = Number(b.dataset.mvDn);
+        if (i < selectedIds.length - 1) {
+          [selectedIds[i], selectedIds[i + 1]] = [selectedIds[i + 1], selectedIds[i]];
+          renderTrackSelectors();
+        }
+      };
+    });
+    $$('[data-rm-tr]', selectedWrap).forEach((b) => {
+      b.onclick = () => {
+        selectedIds = selectedIds.filter((x) => x !== b.dataset.rmTr);
+        renderTrackSelectors();
+      };
+    });
+    $$('[data-add-tr]', $('#pl-pool-wrap')).forEach((b) => {
+      b.onclick = () => {
+        selectedIds.push(b.dataset.addTr);
+        renderTrackSelectors();
+      };
+    });
+  };
+  renderTrackSelectors();
+
+  $('#pl-cancel').onclick = closeDrawer;
+  $('#pl-save').onclick = async () => {
+    const title = $('#pl-title').value.trim();
+    if (!title) {
+      toast('请填写歌单名称');
+      return;
+    }
+    const id = existing?.id || slugId($('#pl-kind').value === 'album' ? 'a' : 'p');
+    const payload = {
+      id,
+      title,
+      kind: $('#pl-kind').value,
+      artist: $('#pl-artist').value.trim() || null,
+      suits: $('#pl-suits').value.trim(),
+      description: $('#pl-desc').value.trim(),
+      cover_url: $('#pl-cover').value.trim() || null,
+      sort_order: Number.parseInt($('#pl-sort').value, 10) || 0,
+      is_public: isPublic,
+    };
+
+    const btn = $('#pl-save');
+    btn.disabled = true;
+    btn.textContent = '保存中…';
+    try {
+      const res = isEdit
+        ? await supabase.from('playlists').update(payload).eq('id', existing.id)
+        : await supabase.from('playlists').insert(payload);
+      if (res.error) throw res.error;
+
+      const delLinks = await supabase.from('playlist_tracks').delete().eq('playlist_id', id);
+      if (delLinks.error) throw delLinks.error;
+
+      if (selectedIds.length > 0) {
+        const rows = selectedIds.map((trackId, index) => ({
+          playlist_id: id,
+          track_id: trackId,
+          position: index + 1,
+        }));
+        const insLinks = await supabase.from('playlist_tracks').insert(rows);
+        if (insLinks.error) throw insLinks.error;
+      }
+
+      closeDrawer();
+      toast(`歌单「${title}」已保存`);
+      await fetchAllData();
+    } catch (err) {
+      toast(`保存失败：${err.message}`);
+      btn.disabled = false;
+      btn.textContent = '保存歌单与曲目';
+    }
+  };
+}
+
+/* ---------------- 页面 5：每日诗句 ---------------- */
+function renderQuotesView(el) {
+  el.innerHTML = `
+    <div class="toolbar">
+      <div class="muted">共 ${state.quotes.length} 条排期诗句 · App 首页每日按发布日期自动展示最新一条</div>
+      <div class="grow"></div>
+      <button type="button" class="btn primary" id="qt-add">${ic('plus', 15)} 新增每日诗句</button>
+    </div>
+
+    <div class="quote-grid">
+      ${
+        state.quotes.length
+          ? state.quotes
+              .map(
+                (q) => `
+              <article class="quote-card style-${esc(q.poster_style || 'warm')}">
+                <div style="display:flex;justify-content:space-between;align-items:center">
+                  <span class="pill">${esc(q.publish_date)}</span>
+                  <span class="muted" style="font-size:11.5px">${esc(q.poster_style || 'warm')}</span>
+                </div>
+                <q>${(q.lines || []).map((l) => esc(l)).join('<br />')}</q>
+                <div class="muted" style="font-size:12px">
+                  ${esc(q.author || '半拍')}${q.lunar_label ? ` · ${esc(q.lunar_label)}` : ''}
+                </div>
+                <div class="foot">
+                  <button type="button" class="btn sm" data-edit-qt="${esc(q.id)}">${ic('edit', 13)} 编辑</button>
+                  <button type="button" class="btn ghost sm bad" data-del-qt="${esc(q.id)}">${ic('trash', 14)}</button>
+                </div>
+              </article>
+            `,
+              )
+              .join('')
+          : '<div class="empty"><b>暂无每日诗句</b>点击右上角新增第一条</div>'
+      }
+    </div>
+  `;
+
+  $('#qt-add').onclick = () => openQuoteDrawer(null);
+  $$('[data-edit-qt]', el).forEach((btn) => {
+    btn.onclick = () => {
+      const q = state.quotes.find((item) => item.id === btn.dataset.editQt);
+      if (q) openQuoteDrawer(q);
+    };
+  });
+  $$('[data-del-qt]', el).forEach((btn) => {
+    btn.onclick = () => {
+      const q = state.quotes.find((item) => item.id === btn.dataset.delQt);
+      if (!q) return;
+      openConfirm({
+        title: '删除这条每日诗句？',
+        message: (q.lines || []).join(' '),
+        onConfirm: async () => {
+          const { error } = await supabase.from('daily_quotes').delete().eq('id', q.id);
+          if (error) throw error;
+          toast('诗句已删除');
+          await fetchAllData();
+        },
+      });
+    };
+  });
+}
+
+function openQuoteDrawer(existing) {
+  const isEdit = Boolean(existing);
+  const today = new Date().toISOString().slice(0, 10);
+
+  openDrawer(
+    isEdit ? '编辑每日诗句' : '新增每日诗句',
+    `
+      <div class="form-section">
+        <div class="form-row">
+          <label>诗句正文（每行一句，建议 2 行）</label>
+          <textarea id="qt-lines" placeholder="把今天过得慢一点，&#10;也是一种勇气。">${esc((existing?.lines || []).join('\n'))}</textarea>
+        </div>
+        <div class="form-grid-2">
+          <div class="form-row">
+            <label>出处 / 作者</label>
+            <input type="text" id="qt-author" value="${esc(existing?.author || '半拍')}" />
+          </div>
+          <div class="form-row">
+            <label>发布日期（唯一）</label>
+            <input type="date" id="qt-date" value="${esc(existing?.publish_date || today)}" />
+          </div>
+        </div>
+        <div class="form-grid-2">
+          <div class="form-row">
+            <label>节气 / 农历副标</label>
+            <input type="text" id="qt-lunar" value="${esc(existing?.lunar_label || '')}" placeholder="例如：冬月十五 · 周六" />
+          </div>
+          <div class="form-row">
+            <label>卡片风格</label>
+            <select id="qt-style">
+              <option value="warm" ${(existing?.poster_style || 'warm') === 'warm' ? 'selected' : ''}>暖杏微光 (warm)</option>
+              <option value="mist" ${existing?.poster_style === 'mist' ? 'selected' : ''}>冷雾浅蓝 (mist)</option>
+              <option value="night" ${existing?.poster_style === 'night' ? 'selected' : ''}>深蓝夜潮 (night)</option>
+            </select>
+          </div>
+        </div>
+      </div>
+    `,
+    `
+      <button type="button" class="btn" id="qt-cancel">取消</button>
+      <button type="button" class="btn primary" id="qt-save">保存诗句</button>
+    `,
+  );
+
+  $('#qt-cancel').onclick = closeDrawer;
+  $('#qt-save').onclick = async () => {
+    const lines = $('#qt-lines')
+      .value.split('\n')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (!lines.length) {
+      toast('请至少输入一行诗句');
+      return;
+    }
+    const payload = {
+      lines,
+      author: $('#qt-author').value.trim() || '半拍',
+      lunar_label: $('#qt-lunar').value.trim(),
+      publish_date: $('#qt-date').value,
+      poster_style: $('#qt-style').value,
+    };
+    const btn = $('#qt-save');
+    btn.disabled = true;
+    btn.textContent = '保存中…';
+    const res = isEdit
+      ? await supabase.from('daily_quotes').update(payload).eq('id', existing.id)
+      : await supabase.from('daily_quotes').insert({ id: slugId('q'), ...payload });
+    if (res.error) {
+      toast(`保存失败：${res.error.message}`);
+      btn.disabled = false;
+      btn.textContent = '保存诗句';
+      return;
+    }
+    closeDrawer();
+    toast('每日诗句已保存');
+    await fetchAllData();
+  };
+}
+
+/* ---------------- 页面 6：声音日记审核 ---------------- */
+function diaryStatusLabel(status) {
+  return (
+    {
+      approved: '已通过',
+      pending: '待审核',
+      rejected: '已拒绝',
+      self_only: '仅本人可见',
+    }[status] || status
+  );
+}
+
+function renderDiaryView(el) {
+  const list = state.diaries.filter(
+    (d) => state.diaryFilter === 'all' || d.moderation_status === state.diaryFilter,
+  );
+
+  el.innerHTML = `
+    <div class="toolbar">
+      <div class="seg">
+        <button type="button" class="${state.diaryFilter === 'all' ? 'on' : ''}" data-df="all">全部 (${state.diaries.length})</button>
+        <button type="button" class="${state.diaryFilter === 'pending' ? 'on' : ''}" data-df="pending">待审核</button>
+        <button type="button" class="${state.diaryFilter === 'approved' ? 'on' : ''}" data-df="approved">已通过</button>
+        <button type="button" class="${state.diaryFilter === 'self_only' ? 'on' : ''}" data-df="self_only">仅本人</button>
+        <button type="button" class="${state.diaryFilter === 'rejected' ? 'on' : ''}" data-df="rejected">已拒绝</button>
+      </div>
+    </div>
+
+    <div class="card">
+      ${
+        list.length
+          ? list
+              .map((d) => {
+                const track = state.tracks.find((t) => t.id === d.track_id);
+                const statusClass =
+                  d.moderation_status === 'approved'
+                    ? 'good'
+                    : d.moderation_status === 'pending'
+                      ? 'warn'
+                      : 'bad';
+                return `
+                  <div class="diary-item">
+                    ${
+                      isRemoteUrl(d.author_avatar_url)
+                        ? `<img class="diary-avatar" src="${esc(d.author_avatar_url)}" alt="" />`
+                        : `<div class="diary-avatar">${esc((d.author_name || '旅').slice(0, 1))}</div>`
+                    }
+                    <div>
+                      <div class="diary-meta">
+                        <b style="color:var(--ink);font-size:13.5px">${esc(d.author_name)}</b>
+                        <span class="pill sky">${esc(d.mood)}</span>
+                        <span class="pill ${statusClass}">${esc(diaryStatusLabel(d.moderation_status))}</span>
+                        <span>${d.visibility === 'private' ? '私密' : '公开'}</span>
+                        <span>${fmtDateTime(d.created_at)}</span>
+                      </div>
+                      <p class="diary-text">${esc(d.content)}</p>
+                      <div class="diary-meta">
+                        ${track ? `<span class="pill">关联曲目：${esc(track.title)}</span>` : ''}
+                        <span>赞 ${d.likes_count ?? 0}</span>
+                        <span>评论 ${d.comments_count ?? 0}</span>
+                      </div>
+                    </div>
+                    <div class="diary-acts">
+                      ${
+                        d.moderation_status !== 'approved'
+                          ? `<button type="button" class="btn sm good" data-mod-id="${esc(d.id)}" data-mod-st="approved">通过</button>`
+                          : ''
+                      }
+                      ${
+                        d.moderation_status !== 'self_only'
+                          ? `<button type="button" class="btn sm" data-mod-id="${esc(d.id)}" data-mod-st="self_only">仅本人</button>`
+                          : ''
+                      }
+                      ${
+                        d.moderation_status !== 'rejected'
+                          ? `<button type="button" class="btn sm bad" data-mod-id="${esc(d.id)}" data-mod-st="rejected">拒绝</button>`
+                          : ''
+                      }
+                      <button type="button" class="btn ghost sm bad" data-del-diary="${esc(d.id)}">${ic('trash', 14)}</button>
+                    </div>
+                  </div>
+                `;
+              })
+              .join('')
+          : '<div class="empty"><b>当前筛选下暂无声音日记</b></div>'
+      }
+    </div>
+  `;
+
+  $$('[data-df]', el).forEach((btn) => {
+    btn.onclick = () => {
+      state.diaryFilter = btn.dataset.df;
+      renderDiaryView(el);
+    };
+  });
+
+  $$('[data-mod-id]', el).forEach((btn) => {
+    btn.onclick = async () => {
+      const id = btn.dataset.modId;
+      const status = btn.dataset.modSt;
+      btn.disabled = true;
+      const { error } = await supabase
+        .from('diary_posts')
+        .update({ moderation_status: status })
+        .eq('id', id);
+      if (error) {
+        toast(`审核更新失败：${error.message}`);
+        btn.disabled = false;
+        return;
+      }
+      const post = state.diaries.find((d) => d.id === id);
+      if (post) post.moderation_status = status;
+      toast(`已更新为「${diaryStatusLabel(status)}」`);
+      renderDiaryView(el);
+    };
+  });
+
+  $$('[data-del-diary]', el).forEach((btn) => {
+    btn.onclick = () => {
+      const id = btn.dataset.delDiary;
+      openConfirm({
+        title: '永久删除这条声音日记？',
+        message: '删除后不可恢复，其下属评论和点赞也将一并移除。',
+        onConfirm: async () => {
+          const { error } = await supabase.from('diary_posts').delete().eq('id', id);
+          if (error) throw error;
+          state.diaries = state.diaries.filter((d) => d.id !== id);
+          toast('声音日记已删除');
+          renderWorkspace();
+        },
+      });
+    };
+  });
+}
+
+/* ---------------- 顶层渲染与启动 ---------------- */
+function renderApp() {
+  if (!state.config.valid || !state.session) {
+    renderAuthPage();
+    return;
+  }
+  if (!state.isAdmin) {
+    renderNonAdminGate();
+    return;
+  }
+  renderWorkspace();
+}
+
+async function bootstrap() {
+  state.route = (location.hash.replace('#/', '') || 'dashboard').split('?')[0];
+  try {
+    await loadSupabaseSdk();
+  } catch (err) {
+    $('#root').innerHTML = `
+      <div class="auth-page">
+        <div class="auth-card">
+          <div class="auth-brand"><div class="brand-orb"></div><div><h1>半拍</h1><small>SDK 加载失败</small></div></div>
+          <div class="auth-alert error">无法加载 Supabase JS 客户端：${esc(err.message)}。请检查网络连接后刷新页面。</div>
+        </div>
+      </div>
+    `;
+    return;
+  }
+
+  const ready = initSupabaseClient();
+  if (!ready) {
+    renderAuthPage();
+    return;
+  }
+
+  const { data } = await supabase.auth.getSession();
+  state.session = data?.session || null;
+
+  if (state.session) {
+    await checkAdminStatus();
+    if (state.isAdmin) {
+      await fetchAllData();
+      return;
+    }
+  }
+  renderApp();
+}
+
+window.addEventListener('hashchange', () => {
+  if (state.isAdmin) {
+    state.route = (location.hash.replace('#/', '') || 'dashboard').split('?')[0];
+    renderWorkspace();
+  }
+});
+
+bootstrap();
