@@ -152,6 +152,8 @@ const state = {
   playlistTracks: [],
   quotes: [],
   diaries: [],
+  onboardingVideos: [],
+  reports: [],
   // Filters
   trackSearch: '',
   trackScene: 'all',
@@ -160,6 +162,8 @@ const state = {
   trackSort: 'sort_order',
   playlistKind: 'all',
   diaryFilter: 'all',
+  diaryTab: 'posts',
+  onboardingSlot: 'all',
 };
 
 const ROUTES = [
@@ -168,6 +172,7 @@ const ROUTES = [
     group: '内容管理',
     items: [
       ['tracks', '歌曲管理', 'music'],
+      ['onboarding', '开屏引导', 'video'],
       ['scenes', '首页场景', 'scene'],
       ['playlists', '歌单与专辑', 'playlist'],
       ['quotes', '每日诗句', 'quote'],
@@ -245,14 +250,22 @@ async function fetchAllData(showToastOnDone = false) {
   if (!supabase || !state.isAdmin) return;
   state.loadingData = true;
   try {
-    const [tracksRes, scenesRes, playlistsRes, linksRes, quotesRes, diariesRes] = await Promise.all([
-      supabase.from('tracks').select('*').order('sort_order', { ascending: true }).order('updated_at', { ascending: false }),
-      supabase.from('scenes').select('*').order('sort_order', { ascending: true }),
-      supabase.from('playlists').select('*').in('kind', ['official', 'album']).order('sort_order', { ascending: true }),
-      supabase.from('playlist_tracks').select('*').order('position', { ascending: true }),
-      supabase.from('daily_quotes').select('*').order('publish_date', { ascending: false }),
-      supabase.from('diary_posts').select('*').order('created_at', { ascending: false }).limit(120),
-    ]);
+    const [tracksRes, scenesRes, playlistsRes, linksRes, quotesRes, diariesRes, onboardingRes, reportsRes] =
+      await Promise.all([
+        supabase.from('tracks').select('*').order('sort_order', { ascending: true }).order('updated_at', { ascending: false }),
+        supabase.from('scenes').select('*').order('sort_order', { ascending: true }),
+        supabase.from('playlists').select('*').in('kind', ['official', 'album']).order('sort_order', { ascending: true }),
+        supabase.from('playlist_tracks').select('*').order('position', { ascending: true }),
+        supabase.from('daily_quotes').select('*').order('publish_date', { ascending: false }),
+        supabase.from('diary_posts').select('*').order('created_at', { ascending: false }).limit(120),
+        supabase
+          .from('onboarding_videos')
+          .select('*')
+          .order('slot', { ascending: true })
+          .order('sort_order', { ascending: true })
+          .order('created_at', { ascending: true }),
+        supabase.from('content_reports').select('*').order('created_at', { ascending: false }).limit(120),
+      ]);
 
     const firstError = [tracksRes, scenesRes, playlistsRes, linksRes, quotesRes, diariesRes].find((r) => r.error)?.error;
     if (firstError) {
@@ -264,6 +277,8 @@ async function fetchAllData(showToastOnDone = false) {
       state.playlistTracks = linksRes.data || [];
       state.quotes = quotesRes.data || [];
       state.diaries = diariesRes.data || [];
+      state.onboardingVideos = onboardingRes.error ? [] : onboardingRes.data || [];
+      state.reports = reportsRes.error ? [] : reportsRes.data || [];
       if (showToastOnDone) toast('已从 Supabase 同步最新线上数据');
     }
   } finally {
@@ -303,6 +318,100 @@ function readAudioDurationSec(file) {
     };
     audio.src = url;
   });
+}
+
+function extractVideoPosterBlob(file) {
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(file);
+    const video = document.createElement('video');
+    video.muted = true;
+    video.playsInline = true;
+    video.preload = 'auto';
+    let settled = false;
+    const finish = (blob) => {
+      if (settled) return;
+      settled = true;
+      URL.revokeObjectURL(url);
+      resolve(blob);
+    };
+    const timer = setTimeout(() => finish(null), 6000);
+    video.onloadeddata = () => {
+      try {
+        const target = Number.isFinite(video.duration) && video.duration > 0.6 ? 0.4 : 0;
+        if (target > 0 && Math.abs(video.currentTime - target) > 0.05) {
+          video.currentTime = target;
+          return;
+        }
+        captureFrame();
+      } catch {
+        clearTimeout(timer);
+        finish(null);
+      }
+    };
+    video.onseeked = () => captureFrame();
+    video.onerror = () => {
+      clearTimeout(timer);
+      finish(null);
+    };
+    function captureFrame() {
+      try {
+        const w = video.videoWidth || 720;
+        const h = video.videoHeight || 1280;
+        const maxSide = 960;
+        const scale = Math.min(1, maxSide / Math.max(w, h));
+        const cw = Math.max(1, Math.round(w * scale));
+        const ch = Math.max(1, Math.round(h * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = cw;
+        canvas.height = ch;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          clearTimeout(timer);
+          finish(null);
+          return;
+        }
+        ctx.drawImage(video, 0, 0, cw, ch);
+        canvas.toBlob(
+          (blob) => {
+            clearTimeout(timer);
+            finish(blob);
+          },
+          'image/jpeg',
+          0.86,
+        );
+      } catch {
+        clearTimeout(timer);
+        finish(null);
+      }
+    }
+    video.src = url;
+  });
+}
+
+function openVideoLightbox(v) {
+  const modal = $('#modal');
+  const mask = $('#modal-mask');
+  const slotText = v.slot === 'act3_preview' ? '第 3 幕 · 实拍氛围画报' : '第 2 幕 · 自然声景轮播';
+  modal.innerHTML = `
+    <h3>${esc(v.title || '引导视频预览')}</h3>
+    <p style="margin-bottom:12px">${esc(slotText)}${v.subtitle ? ` · ${esc(v.subtitle)}` : ''} · 轮播 ${v.duration_sec || 5} 秒</p>
+    <div class="video-lightbox-box">
+      <video src="${esc(v.video_url)}" ${isRemoteUrl(v.poster_url) ? `poster="${esc(v.poster_url)}"` : ''} controls autoplay loop muted playsinline></video>
+    </div>
+    <div class="modal-foot">
+      <button class="btn primary" type="button" id="modal-close-vid">关闭预览</button>
+    </div>
+  `;
+  const close = () => {
+    const vid = $('video', modal);
+    if (vid) vid.pause();
+    modal.classList.remove('open');
+    mask.classList.remove('open');
+  };
+  modal.classList.add('open');
+  mask.classList.add('open');
+  $('#modal-close-vid').onclick = close;
+  mask.onclick = close;
 }
 
 /* ---------------- 抽屉 & 弹窗控制 ---------------- */
@@ -654,6 +763,8 @@ function renderWorkspace() {
   const email = state.session?.user?.email || '';
   const nick = state.profile?.nickname || email.split('@')[0] || '管理员';
   const pendingDiaries = state.diaries.filter((d) => d.moderation_status === 'pending').length;
+  const pendingReports = state.reports.filter((r) => r.status === 'pending').length;
+  const activeOnboardingCount = state.onboardingVideos.filter((v) => v.is_active).length;
 
   const navHtml = ROUTES.map(
     (g) => `
@@ -663,7 +774,10 @@ function renderWorkspace() {
           .map(([key, label, icon]) => {
             let badge = '';
             if (key === 'tracks') badge = `<span class="count">${state.tracks.length}</span>`;
-            if (key === 'diary' && pendingDiaries > 0) badge = `<span class="count">${pendingDiaries}</span>`;
+            if (key === 'onboarding') badge = `<span class="count">${activeOnboardingCount}</span>`;
+            if (key === 'diary' && pendingDiaries + pendingReports > 0) {
+              badge = `<span class="count">${pendingDiaries + pendingReports}</span>`;
+            }
             return `<a href="#/${key}" class="${key === cur ? 'on' : ''}" data-route="${key}">${ic(icon, 16)}<span>${esc(label)}</span>${badge}</a>`;
           })
           .join('')}
@@ -690,6 +804,10 @@ function renderWorkspace() {
           <div style="margin-top:8px;display:flex;gap:12px">
             <button type="button" class="link-btn" id="side-cfg">连接配置</button>
             <button type="button" class="link-btn" id="side-logout">退出登录</button>
+          </div>
+          <div style="margin-top:8px;display:flex;gap:12px;font-size:11.5px">
+            <a class="link-btn" href="./privacy.html" target="_blank" rel="noopener">隐私政策</a>
+            <a class="link-btn" href="./terms.html" target="_blank" rel="noopener">用户协议</a>
           </div>
         </div>
       </aside>
@@ -739,6 +857,7 @@ function renderWorkspace() {
   const view = $('#view');
   if (cur === 'dashboard') renderDashboard(view);
   else if (cur === 'tracks') renderTracksView(view);
+  else if (cur === 'onboarding') renderOnboardingView(view);
   else if (cur === 'scenes') renderScenesView(view);
   else if (cur === 'playlists') renderPlaylistsView(view);
   else if (cur === 'quotes') renderQuotesView(view);
@@ -2194,7 +2313,425 @@ function openQuoteDrawer(existing) {
   };
 }
 
-/* ---------------- 页面 6：声音日记审核 ---------------- */
+/* ---------------- 页面 2.5：开屏引导高清视频管理 ---------------- */
+function onboardingSlotLabel(slot) {
+  return slot === 'act3_preview' ? '第 3 幕 · 实拍氛围画报' : '第 2 幕 · 自然声景轮播';
+}
+
+function renderOnboardingView(el) {
+  const all = [...state.onboardingVideos].sort(
+    (a, b) => (a.slot === b.slot ? (a.sort_order ?? 0) - (b.sort_order ?? 0) : a.slot.localeCompare(b.slot)),
+  );
+  const act2Count = all.filter((v) => v.slot === 'act2_nature').length;
+  const act3Count = all.filter((v) => v.slot === 'act3_preview').length;
+  const list = all.filter((v) => state.onboardingSlot === 'all' || v.slot === state.onboardingSlot);
+
+  el.innerHTML = `
+    <div class="toolbar">
+      <div class="seg">
+        <button type="button" class="${state.onboardingSlot === 'all' ? 'on' : ''}" data-ob-slot="all">全部 (${all.length})</button>
+        <button type="button" class="${state.onboardingSlot === 'act2_nature' ? 'on' : ''}" data-ob-slot="act2_nature">第 2 幕 · 自然声景轮播 (${act2Count})</button>
+        <button type="button" class="${state.onboardingSlot === 'act3_preview' ? 'on' : ''}" data-ob-slot="act3_preview">第 3 幕 · 实拍氛围画报 (${act3Count})</button>
+      </div>
+      <div class="grow"></div>
+      <button type="button" class="btn primary" id="ob-add">${ic('plus', 15)} 上传引导视频</button>
+    </div>
+
+    ${
+      list.length
+        ? `<div class="ob-grid">
+            ${list
+              .map((v) => {
+                const isAct3 = v.slot === 'act3_preview';
+                return `
+                  <article class="ob-card ${v.is_active ? '' : 'inactive'}">
+                    <div class="ob-preview-box" data-ob-zoom="${esc(v.id)}" title="点击放大预播">
+                      ${
+                        isRemoteUrl(v.video_url)
+                          ? `<video src="${esc(v.video_url)}" ${isRemoteUrl(v.poster_url) ? `poster="${esc(v.poster_url)}"` : ''} muted loop playsinline autoplay preload="metadata"></video>`
+                          : isRemoteUrl(v.poster_url)
+                            ? `<img src="${esc(v.poster_url)}" alt="" />`
+                            : ''
+                      }
+                      <div class="ob-preview-scrim"></div>
+                      <div class="ob-preview-top">
+                        <span class="ob-slot-badge ${isAct3 ? 'act3' : ''}">${esc(isAct3 ? '第 3 幕 · 实拍画报' : '第 2 幕 · 自然轮播')}</span>
+                        <span class="ob-dur-badge">${v.duration_sec || 5}s</span>
+                      </div>
+                      <div class="ob-preview-bottom">
+                        <h3>${esc(v.title)}</h3>
+                        <p>${esc(v.subtitle || '未填写副文案')}</p>
+                      </div>
+                      <span class="ob-zoom-hint">放大预播</span>
+                    </div>
+                    <div class="ob-card-body">
+                      <div class="ob-meta-row">
+                        <div class="ob-sort-group">
+                          <span class="muted">权重 #${v.sort_order ?? 0}</span>
+                          <button type="button" class="btn ghost sm" data-ob-move="${esc(v.id)}" data-dir="-1" title="上移权重">${ic('up', 13)}</button>
+                          <button type="button" class="btn ghost sm" data-ob-move="${esc(v.id)}" data-dir="1" title="下移权重">${ic('down', 13)}</button>
+                        </div>
+                        <div style="display:flex;align-items:center;gap:8px">
+                          <span class="muted" style="font-size:11.5px">${v.is_active ? '已启用' : '已停用'}</span>
+                          <button type="button" class="switch ${v.is_active ? 'on' : ''}" data-ob-toggle="${esc(v.id)}" aria-label="启用或停用"></button>
+                        </div>
+                      </div>
+                      <div class="ob-card-foot">
+                        <span class="muted" style="font-size:11.5px">${fmtDateTime(v.updated_at || v.created_at)}</span>
+                        <div style="display:flex;gap:6px">
+                          <button type="button" class="btn sm" data-ob-edit="${esc(v.id)}">${ic('edit', 13)} 编辑</button>
+                          <button type="button" class="btn ghost sm bad" data-ob-del="${esc(v.id)}">${ic('trash', 14)}</button>
+                        </div>
+                      </div>
+                    </div>
+                  </article>
+                `;
+              })
+              .join('')}
+          </div>`
+        : '<div class="card"><div class="empty"><b>当前幕次暂无引导视频</b>点击右上角「上传引导视频」，上传高清竖屏 MP4/MOV/WebM 即可在 App 开屏实时生效</div></div>'
+    }
+  `;
+
+  $$('[data-ob-slot]', el).forEach((btn) => {
+    btn.onclick = () => {
+      state.onboardingSlot = btn.dataset.obSlot;
+      renderOnboardingView(el);
+    };
+  });
+
+  $('#ob-add').onclick = () => openOnboardingDrawer(null);
+
+  $$('[data-ob-zoom]', el).forEach((box) => {
+    box.onclick = () => {
+      const v = state.onboardingVideos.find((item) => item.id === box.dataset.obZoom);
+      if (v && isRemoteUrl(v.video_url)) openVideoLightbox(v);
+    };
+  });
+
+  $$('[data-ob-edit]', el).forEach((btn) => {
+    btn.onclick = () => {
+      const v = state.onboardingVideos.find((item) => item.id === btn.dataset.obEdit);
+      if (v) openOnboardingDrawer(v);
+    };
+  });
+
+  $$('[data-ob-toggle]', el).forEach((btn) => {
+    btn.onclick = async () => {
+      const v = state.onboardingVideos.find((item) => item.id === btn.dataset.obToggle);
+      if (!v) return;
+      const next = !v.is_active;
+      btn.disabled = true;
+      const { error } = await supabase
+        .from('onboarding_videos')
+        .update({ is_active: next })
+        .eq('id', v.id);
+      if (error) {
+        toast(`更新失败：${error.message}`);
+        btn.disabled = false;
+        return;
+      }
+      v.is_active = next;
+      toast(next ? `「${v.title}」已启用并下发至 App` : `「${v.title}」已停用`);
+      renderWorkspace();
+    };
+  });
+
+  $$('[data-ob-move]', el).forEach((btn) => {
+    btn.onclick = async () => {
+      const v = state.onboardingVideos.find((item) => item.id === btn.dataset.obMove);
+      if (!v) return;
+      const dir = Number(btn.dataset.dir) || 0;
+      const nextOrder = Math.max(0, (Number(v.sort_order) || 0) + dir);
+      btn.disabled = true;
+      const { error } = await supabase
+        .from('onboarding_videos')
+        .update({ sort_order: nextOrder })
+        .eq('id', v.id);
+      if (error) {
+        toast(`调整权重失败：${error.message}`);
+        btn.disabled = false;
+        return;
+      }
+      v.sort_order = nextOrder;
+      toast(`「${v.title}」排序权重已调整为 #${nextOrder}`);
+      renderOnboardingView(el);
+    };
+  });
+
+  $$('[data-ob-del]', el).forEach((btn) => {
+    btn.onclick = () => {
+      const v = state.onboardingVideos.find((item) => item.id === btn.dataset.obDel);
+      if (!v) return;
+      openConfirm({
+        title: `删除开屏引导视频「${v.title}」？`,
+        message: '删除后该视频将立刻从 App 开屏引导轮播中移除，此操作不可撤销。',
+        onConfirm: async () => {
+          const { error } = await supabase.from('onboarding_videos').delete().eq('id', v.id);
+          if (error) throw error;
+          state.onboardingVideos = state.onboardingVideos.filter((item) => item.id !== v.id);
+          toast(`「${v.title}」已删除`);
+          renderWorkspace();
+        },
+      });
+    };
+  });
+}
+
+function openOnboardingDrawer(existing) {
+  const isEdit = Boolean(existing);
+  const defaultSlot = existing?.slot || (state.onboardingSlot === 'act3_preview' ? 'act3_preview' : 'act2_nature');
+  const nextSortDefault =
+    existing?.sort_order ??
+    (state.onboardingVideos.filter((v) => v.slot === defaultSlot).reduce((m, v) => Math.max(m, v.sort_order || 0), 0) + 1);
+  let isActive = existing ? Boolean(existing.is_active) : true;
+
+  openDrawer(
+    isEdit ? `编辑开屏视频 · ${existing.title}` : '上传开屏引导视频',
+    `
+      <div class="form-section">
+        <div class="form-section-title">投放配置</div>
+        <div class="form-row">
+          <label>投放幕次</label>
+          <select id="ob-slot">
+            <option value="act2_nature" ${defaultSlot === 'act2_nature' ? 'selected' : ''}>第 2 幕 · 自然声景轮播（全出血高清轮播）</option>
+            <option value="act3_preview" ${defaultSlot === 'act3_preview' ? 'selected' : ''}>第 3 幕 · 实拍氛围画报（产品展示主卡）</option>
+          </select>
+        </div>
+        <div class="form-grid-2">
+          <div class="form-row">
+            <label>标题 *</label>
+            <input type="text" id="ob-title" value="${esc(existing?.title || '')}" placeholder="例如：深海水母" />
+          </div>
+          <div class="form-row">
+            <label>副文案</label>
+            <input type="text" id="ob-subtitle" value="${esc(existing?.subtitle || '')}" placeholder="例如：深海失重频率" />
+          </div>
+        </div>
+        <div class="form-grid-2">
+          <div class="form-row">
+            <label>单条轮播秒数（2–60 秒）</label>
+            <input type="number" id="ob-dur" min="2" max="60" value="${existing?.duration_sec ?? 5}" />
+          </div>
+          <div class="form-row">
+            <label>排序权重（越小越靠前）</label>
+            <input type="number" id="ob-sort" value="${nextSortDefault}" />
+          </div>
+        </div>
+        <div class="toggle-card">
+          <span>上线启用（App 开屏实时拉取）</span>
+          <button type="button" class="switch ${isActive ? 'on' : ''}" id="ob-active"></button>
+        </div>
+      </div>
+
+      <div class="form-section">
+        <div class="form-section-title">高清视频直传（videos/onboarding/，上限 100MB）</div>
+        <div class="dropzone" id="dz-ob-video">
+          <input type="file" id="up-ob-video" accept="video/mp4,video/quicktime,video/webm" />
+          <div class="dropzone-title">${ic('upload', 15)} 点击或拖拽上传竖屏高清视频</div>
+          <div class="dropzone-sub">支持 MP4 / MOV / WebM，上传后将自动截取高清首帧作为海报图</div>
+        </div>
+        <div id="st-ob-video"></div>
+        <div class="url-input-row">
+          <input type="url" id="ob-video-url" value="${esc(existing?.video_url || '')}" placeholder="https://.../storage/v1/object/public/videos/onboarding/..." />
+          <button type="button" class="btn sm ghost" id="clr-ob-video">清空</button>
+        </div>
+      </div>
+
+      <div class="form-section">
+        <div class="form-section-title">视频首帧海报图（自动抽帧，支持手动替换）</div>
+        <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px">
+          <label class="btn sm" style="cursor:pointer">
+            ${ic('upload', 13)} 手动上传封面图
+            <input type="file" id="up-ob-poster" accept="image/jpeg,image/png,image/webp,image/avif" style="display:none" />
+          </label>
+          <span class="muted" style="font-size:11.5px">首帧缓冲期间先显海报，确保零黑屏</span>
+        </div>
+        <div id="st-ob-poster"></div>
+        <div class="url-input-row">
+          <input type="url" id="ob-poster-url" value="${esc(existing?.poster_url || '')}" placeholder="https://.../storage/v1/object/public/covers/onboarding/..." />
+          <button type="button" class="btn sm ghost" id="clr-ob-poster">清空</button>
+        </div>
+      </div>
+
+      <div class="form-section">
+        <div class="form-section-title">竖屏静音循环实时效果预览</div>
+        <div id="pv-ob-phone"></div>
+      </div>
+    `,
+    `
+      <button type="button" class="btn" id="ob-cancel">取消</button>
+      <button type="button" class="btn primary" id="ob-save">${isEdit ? '保存并同步到 App' : '发布至开屏引导'}</button>
+    `,
+  );
+
+  $('#ob-active').onclick = () => {
+    isActive = !isActive;
+    $('#ob-active').classList.toggle('on', isActive);
+  };
+
+  const renderPhonePreview = () => {
+    const vUrl = $('#ob-video-url').value.trim();
+    const pUrl = $('#ob-poster-url').value.trim();
+    const title = $('#ob-title').value.trim() || '自然声景';
+    const sub = $('#ob-subtitle').value.trim();
+    const slot = $('#ob-slot').value;
+    const headline = slot === 'act3_preview' ? '看得见的平静，陪你慢半拍' : '让精神，回归自然';
+    const mediaHtml = isRemoteUrl(vUrl)
+      ? `<video src="${esc(vUrl)}" ${isRemoteUrl(pUrl) ? `poster="${esc(pUrl)}"` : ''} muted loop playsinline autoplay></video>`
+      : isRemoteUrl(pUrl)
+        ? `<img src="${esc(pUrl)}" alt="" />`
+        : '<div style="width:100%;height:100%;display:grid;place-items:center;color:#9aa4b2;font-size:12px;padding:16px;text-align:center">上传视频后将在此静音循环预览竖屏效果</div>';
+
+    $('#pv-ob-phone').innerHTML = `
+      <div class="ob-drawer-phone">
+        ${mediaHtml}
+        <div class="ob-drawer-phone-scrim"></div>
+        <div class="ob-drawer-phone-copy">
+          <small>• ${esc(title)}${sub ? ` · ${esc(sub)}` : ''}</small>
+          <b>${esc(headline)}</b>
+        </div>
+      </div>
+    `;
+  };
+
+  const handleVideoFile = async (file) => {
+    if (file.size > 100 * 1024 * 1024) {
+      $('#st-ob-video').innerHTML = '<div class="upload-status err">视频体积超过 100MB 上限，请先压缩为 H.264 MP4 后上传</div>';
+      return;
+    }
+    const mb = (file.size / 1024 / 1024).toFixed(1);
+    $('#st-ob-video').innerHTML = `<div class="upload-status">正在上传视频 ${esc(file.name)}（${mb} MB）并抽取首帧海报…</div>`;
+    try {
+      const [uploadRes, posterBlob] = await Promise.all([
+        uploadToBucket('videos', 'onboarding', file),
+        extractVideoPosterBlob(file),
+      ]);
+      $('#ob-video-url').value = uploadRes.publicUrl;
+      let posterNote = '';
+      if (posterBlob) {
+        try {
+          const posterFile = new File([posterBlob], `${file.name.replace(/\.[^.]+$/, '')}-poster.jpg`, {
+            type: 'image/jpeg',
+          });
+          const posterRes = await uploadToBucket('covers', 'onboarding', posterFile);
+          $('#ob-poster-url').value = posterRes.publicUrl;
+          $('#st-ob-poster').innerHTML = '<div class="upload-status ok">已自动截取高清首帧并上传至 covers/onboarding/</div>';
+          posterNote = '，并已自动生成高清首帧图';
+        } catch (pErr) {
+          $('#st-ob-poster').innerHTML = `<div class="upload-status err">首帧上传失败（可手动补传）：${esc(pErr.message)}</div>`;
+        }
+      }
+      $('#st-ob-video').innerHTML = `<div class="upload-status ok">高清视频上传成功（${mb} MB）${posterNote}</div>`;
+      renderPhonePreview();
+    } catch (err) {
+      $('#st-ob-video').innerHTML = `<div class="upload-status err">上传失败：${esc(err.message)}</div>`;
+    }
+  };
+
+  const dz = $('#dz-ob-video');
+  const upVid = $('#up-ob-video');
+  ['dragenter', 'dragover'].forEach((evt) =>
+    dz.addEventListener(evt, (e) => {
+      e.preventDefault();
+      dz.classList.add('dragover');
+    }),
+  );
+  ['dragleave', 'drop'].forEach((evt) =>
+    dz.addEventListener(evt, (e) => {
+      e.preventDefault();
+      dz.classList.remove('dragover');
+    }),
+  );
+  dz.addEventListener('drop', (e) => {
+    const file = e.dataTransfer?.files?.[0];
+    if (file) handleVideoFile(file);
+  });
+  upVid.onchange = () => {
+    const file = upVid.files?.[0];
+    if (file) handleVideoFile(file);
+    upVid.value = '';
+  };
+
+  $('#up-ob-poster').onchange = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    $('#st-ob-poster').innerHTML = '<div class="upload-status">正在上传首帧封面图…</div>';
+    try {
+      const { publicUrl } = await uploadToBucket('covers', 'onboarding', file);
+      $('#ob-poster-url').value = publicUrl;
+      $('#st-ob-poster').innerHTML = '<div class="upload-status ok">首帧封面上传成功</div>';
+      renderPhonePreview();
+    } catch (err) {
+      $('#st-ob-poster').innerHTML = `<div class="upload-status err">上传失败：${esc(err.message)}</div>`;
+    }
+    e.target.value = '';
+  };
+
+  ['#ob-video-url', '#ob-poster-url', '#ob-title', '#ob-subtitle', '#ob-slot'].forEach((sel) => {
+    $(sel).oninput = renderPhonePreview;
+    $(sel).onchange = renderPhonePreview;
+  });
+  $('#clr-ob-video').onclick = () => {
+    $('#ob-video-url').value = '';
+    renderPhonePreview();
+  };
+  $('#clr-ob-poster').onclick = () => {
+    $('#ob-poster-url').value = '';
+    renderPhonePreview();
+  };
+
+  renderPhonePreview();
+
+  $('#ob-cancel').onclick = closeDrawer;
+  $('#ob-save').onclick = async () => {
+    const title = $('#ob-title').value.trim();
+    const videoUrl = $('#ob-video-url').value.trim();
+    const dur = Math.max(2, Math.min(60, Number.parseInt($('#ob-dur').value, 10) || 5));
+    const sortOrder = Number.parseInt($('#ob-sort').value, 10) || 0;
+
+    if (!title) {
+      toast('请填写视频标题');
+      $('#ob-title').focus();
+      return;
+    }
+    if (!isRemoteUrl(videoUrl)) {
+      toast('请先上传视频或填写有效的 https:// 视频链接');
+      $('#ob-video-url').focus();
+      return;
+    }
+
+    const payload = {
+      slot: $('#ob-slot').value,
+      title,
+      subtitle: $('#ob-subtitle').value.trim(),
+      video_url: videoUrl,
+      poster_url: $('#ob-poster-url').value.trim() || null,
+      duration_sec: dur,
+      sort_order: sortOrder,
+      is_active: isActive,
+    };
+
+    const btn = $('#ob-save');
+    btn.disabled = true;
+    btn.textContent = '保存中…';
+    try {
+      const res = isEdit
+        ? await supabase.from('onboarding_videos').update(payload).eq('id', existing.id).select().single()
+        : await supabase.from('onboarding_videos').insert(payload).select().single();
+      if (res.error) throw res.error;
+      closeDrawer();
+      toast(isEdit ? `「${title}」已更新并实时下发` : `「${title}」已上线至开屏引导`);
+      await fetchAllData();
+    } catch (err) {
+      toast(`保存失败：${err.message}`);
+      btn.disabled = false;
+      btn.textContent = isEdit ? '保存并同步到 App' : '发布至开屏引导';
+    }
+  };
+}
+
+/* ---------------- 页面 6：声音日记审核 & 用户举报 ---------------- */
 function diaryStatusLabel(status) {
   return (
     {
@@ -2206,12 +2743,148 @@ function diaryStatusLabel(status) {
   );
 }
 
+function reportStatusLabel(status) {
+  return (
+    {
+      pending: '待处理',
+      reviewed: '已处理',
+      dismissed: '已忽略',
+    }[status] || status
+  );
+}
+
+function reportTargetLabel(type) {
+  return (
+    {
+      diary_post: '声音日记',
+      diary_comment: '评论',
+      user: '用户',
+    }[type] || type
+  );
+}
+
 function renderDiaryView(el) {
+  const pendingReports = state.reports.filter((r) => r.status === 'pending').length;
   const list = state.diaries.filter(
     (d) => state.diaryFilter === 'all' || d.moderation_status === state.diaryFilter,
   );
 
+  const tabBar = `
+    <div class="toolbar" style="margin-bottom:14px">
+      <div class="seg">
+        <button type="button" class="${state.diaryTab === 'posts' ? 'on' : ''}" data-dtab="posts">声音日记审核 (${state.diaries.length})</button>
+        <button type="button" class="${state.diaryTab === 'reports' ? 'on' : ''}" data-dtab="reports">用户举报 (${pendingReports > 0 ? `待处理 ${pendingReports}` : state.reports.length})</button>
+      </div>
+    </div>
+  `;
+
+  if (state.diaryTab === 'reports') {
+    el.innerHTML = `
+      ${tabBar}
+      <div class="card">
+        ${
+          state.reports.length
+            ? state.reports
+                .map((r) => {
+                  const statusClass =
+                    r.status === 'reviewed' ? 'good' : r.status === 'pending' ? 'warn' : '';
+                  const relatedPost =
+                    r.target_type === 'diary_post' ? state.diaries.find((d) => d.id === r.target_id) : null;
+                  return `
+                    <div class="report-item">
+                      <div>
+                        <div class="report-meta">
+                          <span class="pill sky">${esc(reportTargetLabel(r.target_type))}</span>
+                          <span class="pill ${statusClass}">${esc(reportStatusLabel(r.status))}</span>
+                          <b style="color:var(--ink)">理由：${esc(r.reason)}</b>
+                          <span>目标 ID：<code>${esc(r.target_id)}</code></span>
+                          <span>${fmtDateTime(r.created_at)}</span>
+                        </div>
+                        ${r.details ? `<p class="report-details">补充说明：${esc(r.details)}</p>` : ''}
+                        ${
+                          relatedPost
+                            ? `<p class="report-details" style="color:var(--ink-3)">对应日记（${esc(relatedPost.author_name)}）：${esc(relatedPost.content.slice(0, 120))}</p>`
+                            : ''
+                        }
+                      </div>
+                      <div class="report-acts">
+                        ${
+                          r.status !== 'reviewed'
+                            ? `<button type="button" class="btn sm good" data-rep-id="${esc(r.id)}" data-rep-st="reviewed">标记已处理</button>`
+                            : ''
+                        }
+                        ${
+                          r.status !== 'dismissed'
+                            ? `<button type="button" class="btn sm" data-rep-id="${esc(r.id)}" data-rep-st="dismissed">忽略</button>`
+                            : ''
+                        }
+                        ${
+                          relatedPost && relatedPost.moderation_status !== 'rejected'
+                            ? `<button type="button" class="btn sm bad" data-rep-reject-post="${esc(relatedPost.id)}" data-rep-src="${esc(r.id)}">下架该日记</button>`
+                            : ''
+                        }
+                      </div>
+                    </div>
+                  `;
+                })
+                .join('')
+            : '<div class="empty"><b>暂无用户举报记录</b>来自 App 声音日记的举报将实时汇总在此，便于 24 小时内响应处置</div>'
+        }
+      </div>
+    `;
+
+    $$('[data-dtab]', el).forEach((btn) => {
+      btn.onclick = () => {
+        state.diaryTab = btn.dataset.dtab;
+        renderDiaryView(el);
+      };
+    });
+
+    $$('[data-rep-id]', el).forEach((btn) => {
+      btn.onclick = async () => {
+        const id = btn.dataset.repId;
+        const status = btn.dataset.repSt;
+        btn.disabled = true;
+        const { error } = await supabase.from('content_reports').update({ status }).eq('id', id);
+        if (error) {
+          toast(`更新举报状态失败：${error.message}`);
+          btn.disabled = false;
+          return;
+        }
+        const rep = state.reports.find((item) => item.id === id);
+        if (rep) rep.status = status;
+        toast(`举报已标记为「${reportStatusLabel(status)}」`);
+        renderWorkspace();
+      };
+    });
+
+    $$('[data-rep-reject-post]', el).forEach((btn) => {
+      btn.onclick = async () => {
+        const postId = btn.dataset.repRejectPost;
+        const repId = btn.dataset.repSrc;
+        btn.disabled = true;
+        const [postRes, repRes] = await Promise.all([
+          supabase.from('diary_posts').update({ moderation_status: 'rejected' }).eq('id', postId),
+          supabase.from('content_reports').update({ status: 'reviewed' }).eq('id', repId),
+        ]);
+        if (postRes.error || repRes.error) {
+          toast(`处置失败：${(postRes.error || repRes.error).message}`);
+          btn.disabled = false;
+          return;
+        }
+        const post = state.diaries.find((d) => d.id === postId);
+        if (post) post.moderation_status = 'rejected';
+        const rep = state.reports.find((r) => r.id === repId);
+        if (rep) rep.status = 'reviewed';
+        toast('已下架违规日记并将举报标记为已处理');
+        renderWorkspace();
+      };
+    });
+    return;
+  }
+
   el.innerHTML = `
+    ${tabBar}
     <div class="toolbar">
       <div class="seg">
         <button type="button" class="${state.diaryFilter === 'all' ? 'on' : ''}" data-df="all">全部 (${state.diaries.length})</button>
@@ -2282,6 +2955,13 @@ function renderDiaryView(el) {
       }
     </div>
   `;
+
+  $$('[data-dtab]', el).forEach((btn) => {
+    btn.onclick = () => {
+      state.diaryTab = btn.dataset.dtab;
+      renderDiaryView(el);
+    };
+  });
 
   $$('[data-df]', el).forEach((btn) => {
     btn.onclick = () => {
