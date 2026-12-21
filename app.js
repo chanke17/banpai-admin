@@ -24,6 +24,10 @@ const ICONS = {
   check: '<path d="m5.5 12.5 4.2 4.2 8.8-9.2"/>',
   up: '<path d="m6 14 6-6 6 6"/>',
   down: '<path d="m6 10 6 6 6-6"/>',
+  users: '<path d="M16 19v-1.5a4 4 0 0 0-4-4H6.5a4 4 0 0 0-4 4V19"/><circle cx="9.25" cy="7.5" r="3.25"/><path d="M21.5 19v-1.5a3.5 3.5 0 0 0-2.6-3.4M15.8 4.4a3.25 3.25 0 0 1 0 6.2"/>',
+  userPlus: '<path d="M15 19v-1.5a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4V19"/><circle cx="8.5" cy="7.5" r="3.25"/><path d="M19 8v6M16 11h6"/>',
+  activity: '<path d="M3 12h4l2.5-6.5 4.5 13 2.5-6.5H21"/>',
+  spark: '<path d="M12 3.5 14.4 9.6 20.5 12l-6.1 2.4L12 20.5l-2.4-6.1L3.5 12l6.1-2.4Z"/>',
 };
 
 const ic = (name, size = 17) =>
@@ -154,6 +158,8 @@ const state = {
   diaries: [],
   onboardingVideos: [],
   reports: [],
+  userMetrics: null,
+  userMetricsError: null,
   // Filters
   trackSearch: '',
   trackScene: 'all',
@@ -250,7 +256,7 @@ async function fetchAllData(showToastOnDone = false) {
   if (!supabase || !state.isAdmin) return;
   state.loadingData = true;
   try {
-    const [tracksRes, scenesRes, playlistsRes, linksRes, quotesRes, diariesRes, onboardingRes, reportsRes] =
+    const [tracksRes, scenesRes, playlistsRes, linksRes, quotesRes, diariesRes, onboardingRes, reportsRes, metricsRes] =
       await Promise.all([
         supabase.from('tracks').select('*').order('sort_order', { ascending: true }).order('updated_at', { ascending: false }),
         supabase.from('scenes').select('*').order('sort_order', { ascending: true }),
@@ -265,7 +271,15 @@ async function fetchAllData(showToastOnDone = false) {
           .order('sort_order', { ascending: true })
           .order('created_at', { ascending: true }),
         supabase.from('content_reports').select('*').order('created_at', { ascending: false }).limit(120),
+        supabase.rpc('get_admin_user_metrics', { p_days: 14 }),
       ]);
+
+    if (metricsRes.error) {
+      state.userMetricsError = metricsRes.error.message || '暂无法拉取用户增长与活跃统计';
+    } else {
+      state.userMetrics = metricsRes.data || null;
+      state.userMetricsError = null;
+    }
 
     const firstError = [tracksRes, scenesRes, playlistsRes, linksRes, quotesRes, diariesRes].find((r) => r.error)?.error;
     if (firstError) {
@@ -279,12 +293,28 @@ async function fetchAllData(showToastOnDone = false) {
       state.diaries = diariesRes.data || [];
       state.onboardingVideos = onboardingRes.error ? [] : onboardingRes.data || [];
       state.reports = reportsRes.error ? [] : reportsRes.data || [];
-      if (showToastOnDone) toast('已从 Supabase 同步最新线上数据');
+      if (showToastOnDone) {
+        toast(metricsRes.error ? '内容数据已刷新，用户统计暂不可用' : '已从 Supabase 同步最新线上数据');
+      }
     }
   } finally {
     state.loadingData = false;
     renderApp();
   }
+}
+
+async function retryUserMetrics() {
+  if (!supabase || !state.isAdmin) return;
+  const { data, error } = await supabase.rpc('get_admin_user_metrics', { p_days: 14 });
+  if (error) {
+    state.userMetricsError = error.message || '暂无法拉取用户增长与活跃统计';
+    toast(`用户统计拉取失败：${state.userMetricsError}`);
+  } else {
+    state.userMetrics = data || null;
+    state.userMetricsError = null;
+    toast('已刷新用户增长与活跃指标');
+  }
+  renderApp();
 }
 
 /* ---------------- 上传至 Supabase Storage ---------------- */
@@ -752,6 +782,8 @@ async function handleSignOut() {
   state.session = null;
   state.profile = null;
   state.isAdmin = false;
+  state.userMetrics = null;
+  state.userMetricsError = null;
   state.authMessage = { type: 'info', text: '已安全退出登录' };
   renderApp();
 }
@@ -865,6 +897,361 @@ function renderWorkspace() {
 }
 
 /* ---------------- 页面 1：数据概览 ---------------- */
+function formatShortDate(isoDate) {
+  if (!isoDate || typeof isoDate !== 'string') return '';
+  const parts = isoDate.split('-');
+  if (parts.length !== 3) return isoDate;
+  return `${parts[1]}/${parts[2]}`;
+}
+
+function computeNiceMax(rawMax) {
+  const n = Math.max(1, Number(rawMax) || 0);
+  if (n <= 4) return 4;
+  if (n <= 8) return 8;
+  const exp = Math.pow(10, Math.floor(Math.log10(n)));
+  const frac = n / exp;
+  const niceFrac = frac <= 1.2 ? 1.2 : frac <= 1.5 ? 1.5 : frac <= 2 ? 2 : frac <= 3 ? 3 : frac <= 4 ? 4 : frac <= 5 ? 5 : frac <= 8 ? 8 : 10;
+  return Math.ceil(niceFrac * exp);
+}
+
+function renderTrendChartHtml(metrics) {
+  const series = Array.isArray(metrics?.daily_series) ? metrics.daily_series : [];
+  if (!series.length) {
+    return '<div class="analytics-empty">暂无近 14 日活跃与新增趋势记录</div>';
+  }
+
+  const width = 760;
+  const height = 228;
+  const pad = { top: 20, right: 18, bottom: 34, left: 40 };
+  const plotW = width - pad.left - pad.right;
+  const plotH = height - pad.top - pad.bottom;
+
+  const rawMax = Math.max(
+    1,
+    ...series.map((d) => Math.max(Number(d.dau) || 0, Number(d.new_users) || 0)),
+  );
+  const yMax = computeNiceMax(rawMax);
+  const ySteps = 4;
+
+  const n = series.length;
+  const slotW = plotW / n;
+  const barW = Math.min(20, Math.max(8, slotW * 0.36));
+
+  const xAt = (i) => pad.left + slotW * (i + 0.5);
+  const yAt = (val) => pad.top + plotH - (Math.max(0, Number(val) || 0) / yMax) * plotH;
+
+  const gridLines = [];
+  for (let s = 0; s <= ySteps; s += 1) {
+    const val = (yMax / ySteps) * s;
+    const y = yAt(val);
+    const label = Number.isInteger(val) ? String(val) : val.toFixed(1);
+    gridLines.push(`
+      <line x1="${pad.left}" y1="${y.toFixed(1)}" x2="${width - pad.right}" y2="${y.toFixed(1)}" class="chart-grid-line ${s === 0 ? 'base' : ''}" />
+      <text x="${pad.left - 8}" y="${(y + 3.5).toFixed(1)}" text-anchor="end" class="chart-axis-y">${label}</text>
+    `);
+  }
+
+  const dauPoints = series.map((d, i) => ({
+    x: xAt(i),
+    y: yAt(d.dau),
+    dau: Number(d.dau) || 0,
+    newUsers: Number(d.new_users) || 0,
+    date: d.date,
+    short: formatShortDate(d.date),
+  }));
+
+  const linePath = dauPoints
+    .map((pt, i) => `${i === 0 ? 'M' : 'L'} ${pt.x.toFixed(1)} ${pt.y.toFixed(1)}`)
+    .join(' ');
+  const baseY = yAt(0);
+  const areaPath = `${linePath} L ${dauPoints[dauPoints.length - 1].x.toFixed(1)} ${baseY.toFixed(1)} L ${dauPoints[0].x.toFixed(1)} ${baseY.toFixed(1)} Z`;
+
+  const barsHtml = dauPoints
+    .map((pt, i) => {
+      const topY = yAt(pt.newUsers);
+      const h = Math.max(pt.newUsers > 0 ? 3 : 0, baseY - topY);
+      const x = pt.x - barW / 2;
+      const y = baseY - h;
+      return `
+        <rect
+          class="chart-bar"
+          data-idx="${i}"
+          x="${x.toFixed(1)}"
+          y="${y.toFixed(1)}"
+          width="${barW.toFixed(1)}"
+          height="${h.toFixed(1)}"
+          rx="4"
+        >
+          <title>${esc(pt.date)} · 新增用户 ${pt.newUsers} · 日活 DAU ${pt.dau}</title>
+        </rect>
+      `;
+    })
+    .join('');
+
+  const dotsHtml = dauPoints
+    .map(
+      (pt, i) => `
+      <circle class="chart-dot" data-idx="${i}" cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="3.6">
+        <title>${esc(pt.date)} · 日活 DAU ${pt.dau} · 新增用户 ${pt.newUsers}</title>
+      </circle>
+    `,
+    )
+    .join('');
+
+  const xLabelsHtml = dauPoints
+    .map((pt, i) => {
+      const isLast = i === dauPoints.length - 1;
+      const showLabel = n <= 16 || i % Math.ceil(n / 12) === 0 || isLast;
+      if (!showLabel) return '';
+      return `
+        <text
+          x="${pt.x.toFixed(1)}"
+          y="${height - 10}"
+          text-anchor="middle"
+          class="chart-axis-x ${isLast ? 'today' : ''}"
+        >${isLast ? '今日' : esc(pt.short)}</text>
+      `;
+    })
+    .join('');
+
+  const hitTargetsHtml = dauPoints
+    .map((pt, i) => {
+      const x = pad.left + slotW * i;
+      const isLast = i === dauPoints.length - 1;
+      return `
+        <rect
+          class="chart-hit"
+          data-chart-idx="${i}"
+          data-date="${esc(pt.date)}"
+          data-dau="${pt.dau}"
+          data-new="${pt.newUsers}"
+          data-today="${isLast ? '1' : '0'}"
+          data-x-pct="${((pt.x / width) * 100).toFixed(2)}"
+          x="${x.toFixed(1)}"
+          y="${pad.top}"
+          width="${slotW.toFixed(1)}"
+          height="${plotH.toFixed(1)}"
+          tabindex="0"
+          role="button"
+          aria-label="${esc(pt.date)}，日活 ${pt.dau} 人，新增 ${pt.newUsers} 人"
+        />
+      `;
+    })
+    .join('');
+
+  return `
+    <div class="analytics-chart-stage" id="analytics-chart-stage">
+      <svg class="analytics-svg" viewBox="0 0 ${width} ${height}" role="img" aria-label="近 14 日新增用户与日活 DAU 趋势图">
+        <defs>
+          <linearGradient id="banpaiDauArea" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#18191c" stop-opacity="0.11" />
+            <stop offset="100%" stop-color="#18191c" stop-opacity="0.005" />
+          </linearGradient>
+        </defs>
+        ${gridLines.join('')}
+        <line id="chart-hover-guide" class="chart-hover-guide" x1="0" y1="${pad.top}" x2="0" y2="${baseY.toFixed(1)}" />
+        <path d="${areaPath}" fill="url(#banpaiDauArea)" />
+        ${barsHtml}
+        <path d="${linePath}" class="chart-line" />
+        ${dotsHtml}
+        ${xLabelsHtml}
+        ${hitTargetsHtml}
+      </svg>
+      <div class="chart-tooltip" id="analytics-chart-tooltip" aria-hidden="true"></div>
+    </div>
+  `;
+}
+
+function renderUserGrowthSection() {
+  const m = state.userMetrics;
+  const err = state.userMetricsError;
+  const tzLabel = m?.timezone || 'Asia/Shanghai';
+  const genTime = m?.generated_at ? fmtDateTime(m.generated_at) : '';
+
+  if (!m && err) {
+    return `
+      <section class="analytics-section" aria-label="用户增长与活跃">
+        <div class="section-head">
+          <div class="section-head-left">
+            <h2>用户增长与活跃</h2>
+            <span class="pill">UTC+8 · ${esc(tzLabel)}</span>
+          </div>
+          <span class="pill warn">统计接口暂不可用</span>
+        </div>
+        <div class="card analytics-fallback">
+          <div>
+            <b>未能获取线上用户增长指标</b>
+            <p>${esc(err)}。请确认已在 Supabase 执行迁移 <code>0006_admin_analytics_metrics.sql</code>，或稍后重试。</p>
+          </div>
+          <button type="button" class="btn sm primary" id="btn-retry-metrics">${ic('refresh', 14)} 重试拉取</button>
+        </div>
+      </section>
+    `;
+  }
+
+  if (!m) {
+    return `
+      <section class="analytics-section" aria-label="用户增长与活跃">
+        <div class="section-head">
+          <div class="section-head-left">
+            <h2>用户增长与活跃</h2>
+            <span class="pill">UTC+8 · Asia/Shanghai</span>
+          </div>
+          <span class="muted" style="font-size:12px">正在同步用户指标…</span>
+        </div>
+        <div class="grid g-4">
+          <div class="card kpi kpi-user"><div class="label"><span>累计注册用户</span>${ic('users', 15)}</div><div class="value num">—</div><div class="meta">正在加载…</div></div>
+          <div class="card kpi kpi-user"><div class="label"><span>今日新增用户</span>${ic('userPlus', 15)}</div><div class="value num">—</div><div class="meta">正在加载…</div></div>
+          <div class="card kpi kpi-user"><div class="label"><span>日活 DAU</span>${ic('activity', 15)}</div><div class="value num">—</div><div class="meta">正在加载…</div></div>
+          <div class="card kpi kpi-user"><div class="label"><span>月活 MAU</span>${ic('spark', 15)}</div><div class="value num">—</div><div class="meta">正在加载…</div></div>
+        </div>
+      </section>
+    `;
+  }
+
+  const totalUsers = Number(m.total_users) || 0;
+  const newToday = Number(m.new_users_today) || 0;
+  const newYesterday = Number(m.new_users_yesterday) || 0;
+  const new7d = Number(m.new_users_7d) || 0;
+  const new30d = Number(m.new_users_30d) || 0;
+  const dauToday = Number(m.dau_today) || 0;
+  const dauYesterday = Number(m.dau_yesterday) || 0;
+  const wau7d = Number(m.wau_7d) || 0;
+  const mau30d = Number(m.mau_30d) || 0;
+  const stickiness = Number(m.dau_mau_ratio ?? 0);
+
+  const newDelta = newToday - newYesterday;
+  const deltaClass = newDelta > 0 ? 'good' : newDelta < 0 ? 'bad' : '';
+  const deltaText = newDelta > 0 ? `较昨日 +${newDelta}` : newDelta < 0 ? `较昨日 ${newDelta}` : '与昨日持平';
+
+  const seriesDays = Array.isArray(m.daily_series) ? m.daily_series.length : 14;
+
+  return `
+    <section class="analytics-section" aria-label="用户增长与活跃">
+      <div class="section-head">
+        <div class="section-head-left">
+          <h2>用户增长与活跃</h2>
+          <span class="pill">UTC+8 · ${esc(tzLabel)}</span>
+          ${err ? `<span class="pill warn" title="${esc(err)}">最近刷新失败，显示上次快照</span>` : ''}
+        </div>
+        <div class="section-head-right">
+          ${genTime ? `<span class="muted num" style="font-size:12px">实时口径 · 更新于 ${esc(genTime)}</span>` : ''}
+        </div>
+      </div>
+
+      <div class="grid g-4">
+        <div class="card kpi kpi-user">
+          <div class="label"><span>累计注册用户</span>${ic('users', 15)}</div>
+          <div class="value num">${fmtCount(totalUsers)}</div>
+          <div class="meta num">近 7 日 +${fmtCount(new7d)} · 近 30 日 +${fmtCount(new30d)}</div>
+        </div>
+        <div class="card kpi kpi-user">
+          <div class="label">
+            <span>今日新增用户</span>
+            <span class="pill ${deltaClass}">${esc(deltaText)}</span>
+          </div>
+          <div class="value num">${fmtCount(newToday)}</div>
+          <div class="meta num">昨日新增 ${fmtCount(newYesterday)} · 近 7 日累计 ${fmtCount(new7d)}</div>
+        </div>
+        <div class="card kpi kpi-user">
+          <div class="label"><span>日活 DAU</span>${ic('activity', 15)}</div>
+          <div class="value num">${fmtCount(dauToday)}</div>
+          <div class="meta num">昨日 DAU ${fmtCount(dauYesterday)} · 7 日 WAU ${fmtCount(wau7d)}</div>
+        </div>
+        <div class="card kpi kpi-user">
+          <div class="label">
+            <span>月活 MAU</span>
+            <span class="pill coral num">粘性 ${stickiness.toFixed(1)}%</span>
+          </div>
+          <div class="value num">${fmtCount(mau30d)}</div>
+          <div class="meta num">DAU / MAU 留存粘性 ${stickiness.toFixed(1)}%（30 日去重）</div>
+        </div>
+      </div>
+
+      <div class="card analytics-chart-card mt">
+        <div class="card-h analytics-chart-head">
+          <div>
+            <h2>近 ${seriesDays} 日活跃与新增趋势</h2>
+            <span class="sub">每日去重活跃用户（DAU）折线与每日新增注册用户柱状分布</span>
+          </div>
+          <div class="grow"></div>
+          <div class="chart-legend" aria-label="图例">
+            <span class="legend-item"><i class="legend-swatch dau"></i>日活 DAU</span>
+            <span class="legend-item"><i class="legend-swatch new"></i>新增用户</span>
+          </div>
+        </div>
+        <div class="card-b" style="padding-top:12px">
+          ${renderTrendChartHtml(m)}
+          <div class="analytics-footnote">
+            <span>口径说明：所有日期与去重窗口均基于东八区（UTC+8 / ${esc(tzLabel)}）自然日，综合账号注册、活跃心跳、听歌记录、声音日记与收藏行为计算。</span>
+          </div>
+        </div>
+      </div>
+    </section>
+  `;
+}
+
+function bindUserGrowthInteractions(el) {
+  const retryBtn = $('#btn-retry-metrics', el);
+  if (retryBtn) {
+    retryBtn.onclick = () => retryUserMetrics();
+  }
+
+  const stage = $('#analytics-chart-stage', el);
+  const tooltip = $('#analytics-chart-tooltip', el);
+  const guide = $('#chart-hover-guide', el);
+  if (!stage || !tooltip) return;
+
+  const hits = $$('.chart-hit', stage);
+  const dots = $$('.chart-dot', stage);
+  const bars = $$('.chart-bar', stage);
+
+  const clearActive = () => {
+    tooltip.classList.remove('show');
+    tooltip.setAttribute('aria-hidden', 'true');
+    if (guide) guide.classList.remove('show');
+    dots.forEach((d) => d.classList.remove('active'));
+    bars.forEach((b) => b.classList.remove('active'));
+  };
+
+  const showAt = (hit) => {
+    const idx = Number(hit.dataset.chartIdx);
+    const date = hit.dataset.date || '';
+    const dau = Number(hit.dataset.dau) || 0;
+    const newUsers = Number(hit.dataset.new) || 0;
+    const isToday = hit.dataset.today === '1';
+    const xPct = Number(hit.dataset.xPct) || 50;
+
+    dots.forEach((d, i) => d.classList.toggle('active', i === idx));
+    bars.forEach((b, i) => b.classList.toggle('active', i === idx));
+
+    const dot = dots[idx];
+    if (guide && dot) {
+      const cx = dot.getAttribute('cx');
+      guide.setAttribute('x1', cx);
+      guide.setAttribute('x2', cx);
+      guide.classList.add('show');
+    }
+
+    tooltip.innerHTML = `
+      <div class="chart-tip-date num">${esc(date)}${isToday ? ' · 今日' : ''}</div>
+      <div class="chart-tip-row"><span><i class="legend-swatch dau"></i>日活 DAU</span><b class="num">${dau.toLocaleString('zh-CN')}</b></div>
+      <div class="chart-tip-row"><span><i class="legend-swatch new"></i>新增用户</span><b class="num">${newUsers.toLocaleString('zh-CN')}</b></div>
+    `;
+    const clampedPct = Math.min(88, Math.max(12, xPct));
+    tooltip.style.left = `${clampedPct}%`;
+    tooltip.classList.add('show');
+    tooltip.setAttribute('aria-hidden', 'false');
+  };
+
+  hits.forEach((hit) => {
+    hit.addEventListener('mouseenter', () => showAt(hit));
+    hit.addEventListener('focus', () => showAt(hit));
+    hit.addEventListener('click', () => showAt(hit));
+  });
+  stage.addEventListener('mouseleave', clearActive);
+}
+
 function renderDashboard(el) {
   const totalTracks = state.tracks.length;
   const videoTracks = state.tracks.filter((t) => isRemoteUrl(t.video_url)).length;
@@ -882,6 +1269,15 @@ function renderDashboard(el) {
   const recentDiaries = state.diaries.slice(0, 4);
 
   el.innerHTML = `
+    ${renderUserGrowthSection()}
+
+    <div class="section-head mt-lg">
+      <div class="section-head-left">
+        <h2>内容库与社区</h2>
+        <span class="muted" style="font-size:12px">线上曲目、氛围视频与声音日记实时概览</span>
+      </div>
+    </div>
+
     <div class="grid g-6">
       <div class="card kpi clickable" data-go="tracks">
         <div class="label"><span>线上曲目总数</span>${ic('music', 15)}</div>
@@ -1000,6 +1396,8 @@ function renderDashboard(el) {
       </section>
     </div>
   `;
+
+  bindUserGrowthInteractions(el);
 
   $$('[data-go]', el).forEach((node) => {
     node.onclick = () => {

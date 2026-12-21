@@ -1859,6 +1859,264 @@ th.r {
   justify-content: flex-end;
 }
 
+/* ---------- 用户增长与活跃分析（V3 Editorial） ---------- */
+.analytics-section {
+  margin-bottom: 6px;
+}
+
+.section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.section-head.mt-lg {
+  margin-top: 26px;
+}
+
+.section-head-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.section-head h2 {
+  margin: 0;
+  font: 600 16px/1.25 var(--serif);
+  letter-spacing: 1.8px;
+}
+
+.kpi-user .value {
+  font-size: 32px;
+  letter-spacing: 0.4px;
+}
+
+.analytics-fallback {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding: 18px 22px;
+}
+
+.analytics-fallback b {
+  display: block;
+  font: 600 14.5px var(--serif);
+  letter-spacing: 1px;
+  color: var(--ink);
+}
+
+.analytics-fallback p {
+  margin: 4px 0 0;
+  font-size: 12.5px;
+  color: var(--ink-2);
+}
+
+.analytics-chart-head {
+  align-items: flex-start;
+  flex-wrap: wrap;
+}
+
+.analytics-chart-head .sub {
+  display: block;
+  margin-top: 3px;
+}
+
+.chart-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 16px;
+  padding: 5px 12px;
+  border-radius: 99px;
+  background: var(--surface-muted);
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+.legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.legend-swatch {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  flex: none;
+}
+
+.legend-swatch.dau {
+  background: var(--charcoal);
+  border-radius: 50%;
+}
+
+.legend-swatch.new {
+  background: var(--coral);
+}
+
+.analytics-chart-stage {
+  position: relative;
+  width: 100%;
+}
+
+.analytics-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+  overflow: visible;
+}
+
+.chart-grid-line {
+  stroke: rgba(20, 21, 24, 0.065);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+}
+
+.chart-grid-line.base {
+  stroke: rgba(20, 21, 24, 0.14);
+  stroke-dasharray: none;
+}
+
+.chart-axis-y {
+  fill: var(--ink-3);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.chart-axis-x {
+  fill: var(--ink-3);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.chart-axis-x.today {
+  fill: var(--ink);
+  font-weight: 600;
+}
+
+.chart-bar {
+  fill: var(--coral);
+  fill-opacity: 0.72;
+  transition: fill-opacity 0.14s ease;
+}
+
+.chart-bar.active {
+  fill-opacity: 1;
+}
+
+.chart-line {
+  fill: none;
+  stroke: var(--charcoal);
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.chart-dot {
+  fill: #ffffff;
+  stroke: var(--charcoal);
+  stroke-width: 2.2;
+  transition: r 0.12s ease, stroke-width 0.12s ease;
+}
+
+.chart-dot.active {
+  fill: var(--charcoal);
+  stroke: #ffffff;
+  stroke-width: 2.4;
+  r: 5.2;
+}
+
+.chart-hover-guide {
+  stroke: rgba(24, 25, 28, 0.22);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s ease;
+}
+
+.chart-hover-guide.show {
+  opacity: 1;
+}
+
+.chart-hit {
+  fill: transparent;
+  cursor: pointer;
+  outline: none;
+}
+
+.chart-tooltip {
+  position: absolute;
+  top: 8px;
+  transform: translateX(-50%);
+  min-width: 152px;
+  padding: 9px 12px;
+  border-radius: var(--r-sm);
+  background: rgba(24, 25, 28, 0.94);
+  color: #ffffff;
+  box-shadow: 0 10px 28px rgba(14, 19, 32, 0.22);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.14s ease, left 0.12s ease;
+  z-index: 6;
+  font-size: 12px;
+}
+
+.chart-tooltip.show {
+  opacity: 1;
+}
+
+.chart-tip-date {
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.68);
+  margin-bottom: 5px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.chart-tip-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  line-height: 1.6;
+}
+
+.chart-tip-row span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: rgba(255, 255, 255, 0.86);
+}
+
+.chart-tip-row .legend-swatch.dau {
+  background: #ffffff;
+}
+
+.analytics-empty {
+  padding: 36px 16px;
+  text-align: center;
+  color: var(--ink-3);
+  font-size: 13px;
+}
+
+.analytics-footnote {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+  font-size: 11.5px;
+  color: var(--ink-3);
+  line-height: 1.55;
+}
+
 @media (max-width: 1180px) {
   .g-6 {
     grid-template-columns: repeat(3, minmax(0, 1fr));
