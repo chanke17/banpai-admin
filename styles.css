@@ -1379,8 +1379,81 @@ th.r {
   color: var(--sage);
 }
 
+.upload-status.warn {
+  color: var(--amber);
+}
+
 .upload-status.err {
   color: var(--rose);
+}
+
+.upload-progress-card {
+  margin-top: 8px;
+  padding: 11px 13px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--line-2);
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.upload-progress-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+}
+
+.upload-progress-label {
+  color: var(--ink);
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.upload-progress-pct {
+  color: var(--charcoal);
+  font-weight: 600;
+  flex: none;
+}
+
+.upload-progress-track {
+  width: 100%;
+  height: 6px;
+  border-radius: 99px;
+  background: var(--surface-muted);
+  overflow: hidden;
+}
+
+.upload-progress-fill {
+  height: 100%;
+  width: 0%;
+  border-radius: 99px;
+  background: linear-gradient(90deg, var(--charcoal) 0%, var(--coral) 100%);
+  transition: width 0.14s ease;
+}
+
+.upload-progress-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 11.5px;
+  color: var(--ink-3);
+}
+
+.upload-tip-banner {
+  margin-top: 8px;
+  padding: 9px 12px;
+  border-radius: var(--r-sm);
+  background: var(--amber-bg);
+  color: var(--amber);
+  font-size: 12px;
+  line-height: 1.55;
 }
 
 .media-preview-row {

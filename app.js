@@ -1,6 +1,13 @@
 /* 半拍（Banpai）Supabase 真实运营后台 · 零构建 ESM */
 
 const CONFIG_STORAGE_KEY = 'banpai_admin_config_v1';
+const DEFAULT_OSS_API_BASE = 'https://banpai-api.zmokk.cn';
+const MAX_UPLOAD_BYTES = 500 * 1024 * 1024; // 500 MB
+const MULTIPART_THRESHOLD_BYTES = 10 * 1024 * 1024; // 10 MB
+const VIDEO_OPTIMIZE_TIP_BYTES = 50 * 1024 * 1024; // 50 MB
+const MULTIPART_CONCURRENCY = 3;
+const MULTIPART_MAX_ATTEMPTS = 3;
+const OSS_ALLOWED_FOLDERS = new Set(['tracks', 'covers', 'videos', 'playlists', 'onboarding', 'ambient']);
 const PRESET_TAGS = ['治愈', '放松', '助眠', '专注', '安静', '宁静'];
 
 const ICONS = {
@@ -72,14 +79,12 @@ function fmtCount(n) {
   return num >= 10000 ? `${(num / 10000).toFixed(1)} 万` : num.toLocaleString('zh-CN');
 }
 
-function sanitizeFileName(name) {
-  const ext = name.includes('.') ? name.slice(name.lastIndexOf('.')).toLowerCase() : '';
-  const base = (name.includes('.') ? name.slice(0, name.lastIndexOf('.')) : name)
-    .toLowerCase()
-    .replace(/[^a-z0-9-_]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 36) || 'media';
-  return `${Date.now().toString(36)}-${base}${ext}`;
+function fmtBytes(bytes) {
+  const n = Math.max(0, Number(bytes) || 0);
+  if (n >= 1024 * 1024 * 1024) return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+  if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  if (n >= 1024) return `${(n / 1024).toFixed(0)} KB`;
+  return `${n} B`;
 }
 
 function slugId(prefix = 't') {
@@ -108,14 +113,17 @@ function getEffectiveConfig() {
   const fileCfg = window.BANPAI_ADMIN_CONFIG || {};
   const url = (saved?.supabaseUrl || fileCfg.supabaseUrl || '').trim().replace(/\/+$/, '');
   const anonKey = (saved?.supabaseAnonKey || fileCfg.supabaseAnonKey || '').trim();
+  const ossApiBaseUrl = (saved?.ossApiBaseUrl || fileCfg.ossApiBaseUrl || DEFAULT_OSS_API_BASE)
+    .trim()
+    .replace(/\/+$/, '');
   const source = saved?.supabaseUrl ? 'localStorage' : fileCfg.supabaseUrl ? 'config.local.js' : 'none';
   const valid =
     Boolean(url) &&
-    /^https:\/\/.+\.supabase\.co$/i.test(url) &&
+    /^https:\/\/.+/i.test(url) &&
     Boolean(anonKey) &&
     !anonKey.includes('replace_with_your_key') &&
     !anonKey.startsWith('sb_secret_');
-  return { url, anonKey, source, valid };
+  return { url, anonKey, ossApiBaseUrl, source, valid };
 }
 
 function saveLocalConfig(supabaseUrl, supabaseAnonKey) {
@@ -317,18 +325,569 @@ async function retryUserMetrics() {
   renderApp();
 }
 
-/* ---------------- 上传至 Supabase Storage ---------------- */
-async function uploadToBucket(bucket, folder, file) {
-  if (!supabase) throw new Error('Supabase 未连接');
-  const path = `${folder}/${sanitizeFileName(file.name)}`;
-  const { error } = await supabase.storage.from(bucket).upload(path, file, {
-    cacheControl: '3600',
-    upsert: false,
-    contentType: file.type || undefined,
+/* ---------------- 上传至阿里云 OSS（经 FC 3.0 鉴权签名，前端零密钥） ---------------- */
+const MIME_BY_EXT = {
+  mp3: 'audio/mpeg',
+  m4a: 'audio/mp4',
+  aac: 'audio/aac',
+  wav: 'audio/wav',
+  ogg: 'audio/ogg',
+  flac: 'audio/flac',
+  mp4: 'video/mp4',
+  m4v: 'video/mp4',
+  mov: 'video/quicktime',
+  qt: 'video/quicktime',
+  webm: 'video/webm',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  png: 'image/png',
+  webp: 'image/webp',
+  avif: 'image/avif',
+  gif: 'image/gif',
+};
+
+const VALID_MIME_RE = /^[a-z0-9][a-z0-9.+-]*\/[a-z0-9][a-z0-9.+-]*$/;
+
+class UploadCancelledError extends Error {
+  constructor(message = '已取消上传') {
+    super(message);
+    this.name = 'UploadCancelledError';
+    this.isCancelled = true;
+  }
+}
+
+function resolveContentType(file, fallbackType = 'application/octet-stream') {
+  const rawType = typeof file?.type === 'string' ? file.type.split(';')[0].trim().toLowerCase() : '';
+  if (rawType && rawType !== 'application/octet-stream' && VALID_MIME_RE.test(rawType)) {
+    return rawType;
+  }
+  const name = String(file?.name || '').trim().toLowerCase();
+  const dotIdx = name.lastIndexOf('.');
+  if (dotIdx > 0) {
+    const ext = name.slice(dotIdx + 1);
+    if (MIME_BY_EXT[ext]) return MIME_BY_EXT[ext];
+  }
+  if (rawType && VALID_MIME_RE.test(rawType)) {
+    return rawType;
+  }
+  return fallbackType;
+}
+
+async function getAdminAccessToken() {
+  if (!supabase) throw new Error('Supabase 未连接，请先登录管理员账号');
+  const { data, error } = await supabase.auth.getSession();
+  if (error) throw new Error(`获取管理员凭证失败：${error.message}`);
+  const token = data?.session?.access_token || state.session?.access_token || '';
+  if (!token) throw new Error('管理员登录状态已失效，请重新登录');
+  if (data?.session) state.session = data.session;
+  return token;
+}
+
+async function ossApiPost(endpoint, payload, { keepalive = false } = {}) {
+  const token = await getAdminAccessToken();
+  const base = (state.config?.ossApiBaseUrl || DEFAULT_OSS_API_BASE).replace(/\/+$/, '');
+  const resp = await fetch(`${base}/_banpai/oss/${endpoint}`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    },
+    body: JSON.stringify(payload),
+    keepalive,
   });
-  if (error) throw error;
-  const { data } = supabase.storage.from(bucket).getPublicUrl(path);
-  return { path, publicUrl: data.publicUrl };
+
+  let data = null;
+  try {
+    data = await resp.json();
+  } catch {
+    data = null;
+  }
+
+  if (!resp.ok) {
+    if (resp.status === 401) throw new Error('管理员登录凭证已过期，请刷新页面或重新登录');
+    if (resp.status === 403) throw new Error('当前账号无管理员上传权限');
+    const detail = data?.error || data?.message || `OSS 签名接口异常（HTTP ${resp.status}）`;
+    throw new Error(detail);
+  }
+  return data;
+}
+
+function parseOssXmlError(text) {
+  const match = String(text || '').match(/<Message>([^<]+)<\/Message>/i);
+  return match ? match[1].trim() : '';
+}
+
+function xhrPut({ url, body, headers = {}, onProgress, controller }) {
+  return new Promise((resolve, reject) => {
+    if (controller?.cancelled) {
+      reject(new UploadCancelledError());
+      return;
+    }
+
+    const xhr = new XMLHttpRequest();
+    xhr.open('PUT', url, true);
+    xhr.timeout = 10 * 60 * 1000;
+
+    for (const [k, v] of Object.entries(headers)) {
+      if (v !== undefined && v !== null && v !== '') {
+        xhr.setRequestHeader(k, v);
+      }
+    }
+
+    if (xhr.upload && typeof onProgress === 'function') {
+      xhr.upload.onprogress = (ev) => {
+        if (ev.lengthComputable) {
+          onProgress(ev.loaded, ev.total);
+        }
+      };
+    }
+
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        const etag = xhr.getResponseHeader('ETag') || xhr.getResponseHeader('etag') || '';
+        resolve({ status: xhr.status, etag });
+      } else {
+        const xmlMsg = parseOssXmlError(xhr.responseText);
+        reject(new Error(`OSS 上传失败（HTTP ${xhr.status}${xmlMsg ? `：${xmlMsg}` : ''}）`));
+      }
+    };
+
+    xhr.onerror = () => {
+      if (controller?.cancelled) reject(new UploadCancelledError());
+      else reject(new Error('网络中断或跨域受限，OSS 直传失败'));
+    };
+
+    xhr.onabort = () => {
+      reject(new UploadCancelledError());
+    };
+
+    xhr.ontimeout = () => {
+      reject(new Error('上传分片超时，请检查网络连接后重试'));
+    };
+
+    controller?.trackXhr(xhr);
+    xhr.send(body);
+  });
+}
+
+async function abortOssMultipart(key, uploadId) {
+  if (!key || !uploadId) return;
+  try {
+    await ossApiPost('multipart/abort', { key, uploadId }, { keepalive: true });
+  } catch {
+    // Best-effort cleanup of incomplete multipart state
+  }
+}
+
+function createUploadController() {
+  let cancelled = false;
+  const activeXhrs = new Set();
+  const listeners = new Set();
+  return {
+    get cancelled() {
+      return cancelled;
+    },
+    trackXhr(xhr) {
+      activeXhrs.add(xhr);
+      const cleanup = () => activeXhrs.delete(xhr);
+      xhr.addEventListener('loadend', cleanup, { once: true });
+      if (cancelled) {
+        try {
+          xhr.abort();
+        } catch {
+          // ignore
+        }
+      }
+      return cleanup;
+    },
+    onCancel(fn) {
+      if (cancelled) {
+        fn();
+        return () => {};
+      }
+      listeners.add(fn);
+      return () => listeners.delete(fn);
+    },
+    cancel() {
+      if (cancelled) return;
+      cancelled = true;
+      for (const xhr of Array.from(activeXhrs)) {
+        try {
+          xhr.abort();
+        } catch {
+          // ignore
+        }
+      }
+      activeXhrs.clear();
+      for (const fn of Array.from(listeners)) {
+        try {
+          fn();
+        } catch {
+          // ignore
+        }
+      }
+      listeners.clear();
+    },
+  };
+}
+
+const activeDrawerUploads = new Map();
+
+function beginSlotUpload(slotKey) {
+  const prev = activeDrawerUploads.get(slotKey);
+  if (prev) prev.cancel();
+  const controller = createUploadController();
+  activeDrawerUploads.set(slotKey, controller);
+  const done = () => {
+    if (activeDrawerUploads.get(slotKey) === controller) {
+      activeDrawerUploads.delete(slotKey);
+    }
+  };
+  return { controller, done };
+}
+
+function cancelAllDrawerUploads() {
+  for (const controller of Array.from(activeDrawerUploads.values())) {
+    controller.cancel();
+  }
+  activeDrawerUploads.clear();
+}
+
+function hasActiveDrawerUploads() {
+  return activeDrawerUploads.size > 0;
+}
+
+function sleepWithCancel(ms, controller) {
+  return new Promise((resolve, reject) => {
+    if (controller?.cancelled) {
+      reject(new UploadCancelledError());
+      return;
+    }
+    const timer = setTimeout(() => {
+      off();
+      resolve();
+    }, ms);
+    const off = controller
+      ? controller.onCancel(() => {
+          clearTimeout(timer);
+          reject(new UploadCancelledError());
+        })
+      : () => {};
+  });
+}
+
+/**
+ * 统一阿里云 OSS 直传引擎：
+ * - <= 10 MB：调用 /_banpai/oss/presign + XHR PUT（实时进度）
+ * - > 10 MB（最大 500 MB）：调用 /_banpai/oss/multipart/* 分片直传（并发 3、单片重试 3 次、支持取消 abort）
+ */
+async function uploadToOss({ folder, file, fallbackContentType = 'application/octet-stream', onProgress, controller }) {
+  if (!OSS_ALLOWED_FOLDERS.has(folder)) {
+    throw new Error(`不支持的 OSS 目录：${folder}`);
+  }
+  if (!file) {
+    throw new Error('未选择要上传的文件');
+  }
+  if (file.size <= 0) {
+    throw new Error('所选文件为空（0 B），无法上传');
+  }
+  if (file.size > MAX_UPLOAD_BYTES) {
+    throw new Error(`文件体积 ${fmtBytes(file.size)} 超出 500MB 上限，请压缩后再上传`);
+  }
+
+  const contentType = resolveContentType(file, fallbackContentType);
+  const filename = file.name || `media-${Date.now()}`;
+  const totalBytes = file.size;
+
+  const emitProgress = (info) => {
+    if (typeof onProgress === 'function') {
+      const loaded = Math.min(totalBytes, Math.max(0, info.loadedBytes || 0));
+      const pct = totalBytes > 0 ? Math.min(100, Math.round((loaded / totalBytes) * 100)) : 0;
+      onProgress({
+        mode: info.mode,
+        stage: info.stage || 'uploading',
+        loadedBytes: loaded,
+        totalBytes,
+        percent: pct,
+        completedParts: info.completedParts || 0,
+        totalParts: info.totalParts || 1,
+      });
+    }
+  };
+
+  // 1) 小文件（<= 10 MB）：单请求预签名 PUT
+  if (totalBytes <= MULTIPART_THRESHOLD_BYTES) {
+    emitProgress({ mode: 'single', stage: 'signing', loadedBytes: 0, totalParts: 1 });
+    if (controller?.cancelled) throw new UploadCancelledError();
+
+    const presign = await ossApiPost('presign', {
+      folder,
+      filename,
+      contentType,
+      size: totalBytes,
+    });
+
+    if (controller?.cancelled) throw new UploadCancelledError();
+
+    await xhrPut({
+      url: presign.uploadUrl,
+      body: file,
+      headers: presign.headers || { 'Content-Type': contentType },
+      controller,
+      onProgress: (loaded) => {
+        emitProgress({ mode: 'single', stage: 'uploading', loadedBytes: loaded, totalParts: 1 });
+      },
+    });
+
+    emitProgress({ mode: 'single', stage: 'done', loadedBytes: totalBytes, completedParts: 1, totalParts: 1 });
+    return {
+      key: presign.key,
+      publicUrl: presign.publicUrl,
+      mode: 'single',
+    };
+  }
+
+  // 2) 大文件（> 10 MB，支持最大 500 MB）：OSS 分片直传
+  emitProgress({ mode: 'multipart', stage: 'init', loadedBytes: 0, completedParts: 0, totalParts: 0 });
+  if (controller?.cancelled) throw new UploadCancelledError();
+
+  const initData = await ossApiPost('multipart/init', {
+    folder,
+    filename,
+    contentType,
+    size: totalBytes,
+  });
+
+  const { uploadId, key } = initData;
+  const partSize = Math.max(5 * 1024 * 1024, Number(initData.partSize) || 5 * 1024 * 1024);
+  const totalParts = Math.ceil(totalBytes / partSize);
+  const partLoaded = new Array(totalParts).fill(0);
+  const uploadedParts = new Array(totalParts);
+  let completedParts = 0;
+  let abortedOnServer = false;
+
+  const ensureAborted = async () => {
+    if (abortedOnServer) return;
+    abortedOnServer = true;
+    await abortOssMultipart(key, uploadId);
+  };
+
+  const emitMultipartProgress = (stage = 'uploading') => {
+    const sumLoaded = partLoaded.reduce((acc, n) => acc + n, 0);
+    emitProgress({
+      mode: 'multipart',
+      stage,
+      loadedBytes: sumLoaded,
+      completedParts,
+      totalParts,
+    });
+  };
+
+  emitMultipartProgress('uploading');
+
+  let nextIdx = 0;
+  let fatalError = null;
+
+  const uploadSinglePart = async (partIdx) => {
+    const partNumber = partIdx + 1;
+    const start = partIdx * partSize;
+    const end = Math.min(totalBytes, start + partSize);
+    // 明确设置空 MIME，确保 XHR PUT 分片不附带 Content-Type（与服务端空 contentType 签名一致）
+    const chunk = file.slice(start, end, '');
+
+    let lastErr = null;
+    for (let attempt = 1; attempt <= MULTIPART_MAX_ATTEMPTS; attempt += 1) {
+      if (controller?.cancelled) throw new UploadCancelledError();
+      partLoaded[partIdx] = 0;
+      emitMultipartProgress('uploading');
+
+      try {
+        const signed = await ossApiPost('multipart/sign-part', {
+          key,
+          uploadId,
+          partNumber,
+        });
+
+        if (controller?.cancelled) throw new UploadCancelledError();
+
+        const putRes = await xhrPut({
+          url: signed.uploadUrl,
+          body: chunk,
+          headers: {},
+          controller,
+          onProgress: (loaded) => {
+            partLoaded[partIdx] = Math.min(chunk.size, loaded);
+            emitMultipartProgress('uploading');
+          },
+        });
+
+        const etag = String(putRes.etag || '').trim();
+        if (!etag) {
+          throw new Error(`第 ${partNumber} 分片上传后未读取到 ETag（请检查 OSS CORS ExposeHeader 配置）`);
+        }
+
+        partLoaded[partIdx] = chunk.size;
+        uploadedParts[partIdx] = { partNumber, etag };
+        completedParts += 1;
+        emitMultipartProgress('uploading');
+        return;
+      } catch (err) {
+        if (err?.isCancelled || controller?.cancelled) {
+          throw new UploadCancelledError();
+        }
+        lastErr = err;
+        partLoaded[partIdx] = 0;
+        emitMultipartProgress('uploading');
+        if (attempt < MULTIPART_MAX_ATTEMPTS) {
+          await sleepWithCancel(600 * attempt, controller);
+        }
+      }
+    }
+    throw lastErr || new Error(`第 ${partNumber} 分片上传失败`);
+  };
+
+  try {
+    const workers = Array.from({ length: Math.min(MULTIPART_CONCURRENCY, totalParts) }, async () => {
+      while (!fatalError && !controller?.cancelled) {
+        const idx = nextIdx;
+        nextIdx += 1;
+        if (idx >= totalParts) break;
+        try {
+          await uploadSinglePart(idx);
+        } catch (err) {
+          if (!fatalError) fatalError = err;
+          controller?.cancel();
+          break;
+        }
+      }
+    });
+
+    await Promise.all(workers);
+
+    if (controller?.cancelled && (!fatalError || fatalError.isCancelled)) {
+      throw new UploadCancelledError();
+    }
+    if (fatalError) {
+      throw fatalError;
+    }
+
+    emitMultipartProgress('completing');
+    const completeRes = await ossApiPost('multipart/complete', {
+      key,
+      uploadId,
+      parts: uploadedParts,
+    });
+
+    emitProgress({
+      mode: 'multipart',
+      stage: 'done',
+      loadedBytes: totalBytes,
+      completedParts: totalParts,
+      totalParts,
+    });
+
+    return {
+      key: completeRes.key || key,
+      publicUrl: completeRes.publicUrl || initData.publicUrl,
+      etag: completeRes.etag || '',
+      mode: 'multipart',
+      totalParts,
+    };
+  } catch (err) {
+    await ensureAborted();
+    throw err;
+  }
+}
+
+function createProgressRenderer(statusEl, fileName, onCancel) {
+  let refs = null;
+  return (prog) => {
+    if (!statusEl || !document.body.contains(statusEl)) return;
+    if (!refs) {
+      statusEl.innerHTML = `
+        <div class="upload-progress-card">
+          <div class="upload-progress-head">
+            <span class="upload-progress-label"></span>
+            <span class="upload-progress-pct num">0%</span>
+          </div>
+          <div class="upload-progress-track">
+            <div class="upload-progress-fill"></div>
+          </div>
+          <div class="upload-progress-foot">
+            <span class="upload-progress-bytes num">准备上传…</span>
+            <button type="button" class="btn ghost sm bad upload-cancel-btn">取消上传</button>
+          </div>
+        </div>
+      `;
+      refs = {
+        label: $('.upload-progress-label', statusEl),
+        pct: $('.upload-progress-pct', statusEl),
+        fill: $('.upload-progress-fill', statusEl),
+        bytes: $('.upload-progress-bytes', statusEl),
+        cancelBtn: $('.upload-cancel-btn', statusEl),
+      };
+      refs.cancelBtn.onclick = () => {
+        refs.cancelBtn.disabled = true;
+        refs.cancelBtn.textContent = '正在取消…';
+        onCancel();
+      };
+    }
+
+    const modeTag = prog.mode === 'multipart' ? 'OSS 分片直传' : 'OSS 直传';
+    let stageText = '';
+    if (prog.stage === 'init' || prog.stage === 'signing') {
+      stageText = '正在签名…';
+    } else if (prog.stage === 'completing') {
+      stageText = '正在合并分片…';
+    } else if (prog.mode === 'multipart' && prog.totalParts > 1) {
+      stageText = `已完成 ${prog.completedParts}/${prog.totalParts} 片`;
+    }
+
+    refs.label.textContent = `${modeTag} · ${fileName}${stageText ? `（${stageText}）` : ''}`;
+    refs.pct.textContent = `${prog.percent}%`;
+    refs.fill.style.width = `${prog.percent}%`;
+    refs.bytes.textContent = `${fmtBytes(prog.loadedBytes)} / ${fmtBytes(prog.totalBytes)}`;
+    if (prog.stage === 'completing') {
+      refs.cancelBtn.disabled = true;
+    }
+  };
+}
+
+function renderVideoOptimizeTip(tipEl, file) {
+  if (!tipEl) return;
+  if (file && file.size > VIDEO_OPTIMIZE_TIP_BYTES) {
+    tipEl.innerHTML = `<div class="upload-tip-banner">优化建议：当前视频体积为 <b>${fmtBytes(file.size)}</b>（超过 50MB），仍支持直接分片上传至最大 500MB。如原片为 4K，建议后续压缩为 1080p H.264，可显著提升移动端起播速度并降低流量成本。</div>`;
+  } else {
+    tipEl.innerHTML = '';
+  }
+}
+
+function wireDropzone(dzSel, inputSel, onFile) {
+  const dz = $(dzSel);
+  const input = $(inputSel);
+  if (!dz || !input) return;
+  ['dragenter', 'dragover'].forEach((evt) =>
+    dz.addEventListener(evt, (e) => {
+      e.preventDefault();
+      dz.classList.add('dragover');
+    }),
+  );
+  ['dragleave', 'drop'].forEach((evt) =>
+    dz.addEventListener(evt, (e) => {
+      e.preventDefault();
+      dz.classList.remove('dragover');
+    }),
+  );
+  dz.addEventListener('drop', (e) => {
+    const file = e.dataTransfer?.files?.[0];
+    if (file) onFile(file);
+  });
+  input.onchange = () => {
+    const file = input.files?.[0];
+    if (file) onFile(file);
+    input.value = '';
+  };
 }
 
 function readAudioDurationSec(file) {
@@ -446,6 +1005,7 @@ function openVideoLightbox(v) {
 
 /* ---------------- 抽屉 & 弹窗控制 ---------------- */
 function openDrawer(title, bodyHtml, footerHtml) {
+  cancelAllDrawerUploads();
   const drawer = $('#drawer');
   const mask = $('#mask');
   drawer.innerHTML = `
@@ -463,6 +1023,7 @@ function openDrawer(title, bodyHtml, footerHtml) {
 }
 
 function closeDrawer() {
+  cancelAllDrawerUploads();
   $('#drawer').classList.remove('open');
   $('#mask').classList.remove('open');
 }
@@ -517,7 +1078,7 @@ function openConfigDrawer() {
         <label>Publishable Key (Anon Key)</label>
         <input type="text" id="cfg-key" value="${esc(cfg.anonKey)}" placeholder="sb_publishable_..." />
       </div>
-      <div class="muted" style="font-size:12px">当前配置来源：${esc(cfg.source)}</div>
+      <div class="muted" style="font-size:12px">当前配置来源：${esc(cfg.source)} · OSS 签名服务：<code>${esc(cfg.ossApiBaseUrl)}</code></div>
     `,
     `
       <button class="btn ghost" type="button" id="cfg-reset">恢复默认文件配置</button>
@@ -1764,32 +2325,32 @@ function openTrackDrawer(existing) {
 
       <div class="form-section">
         <div class="form-section-title">
-          <span>音频文件（audio 桶）</span>
+          <span>音频文件（阿里云 OSS · tracks）</span>
           <span class="muted" style="font-size:11.5px;font-family:var(--sans)">上传后自动识别真实时长</span>
         </div>
         <div class="dropzone" id="dz-audio">
-          <input type="file" id="up-audio" accept="audio/mpeg,audio/mp4,audio/x-m4a,audio/aac,audio/wav,audio/ogg,.mp3,.m4a,.wav,.aac,.ogg" />
-          <div class="dropzone-title">${ic('upload', 15)} 拖拽或点击上传音频（MP3 / M4A / WAV）</div>
-          <div class="dropzone-sub">直传 Supabase Storage audio 桶 · 上限 50MB</div>
+          <input type="file" id="up-audio" accept="audio/mpeg,audio/mp4,audio/x-m4a,audio/aac,audio/wav,audio/ogg,audio/flac,.mp3,.m4a,.wav,.aac,.ogg,.flac" />
+          <div class="dropzone-title">${ic('upload', 15)} 拖拽或点击上传音频（MP3 / M4A / WAV / FLAC）</div>
+          <div class="dropzone-sub">支持最大 500MB（阿里云 OSS 分片直传）· 自动写入 banpai-media.zmokk.cn</div>
         </div>
         <div id="st-audio"></div>
         <div class="url-input-row">
-          <input type="text" id="f-audio-url" value="${esc(draft.audio_url)}" placeholder="https://... 或内置资源路径" />
+          <input type="text" id="f-audio-url" value="${esc(draft.audio_url)}" placeholder="https://banpai-media.zmokk.cn/tracks/... 或内置资源路径" />
           <button type="button" class="btn sm ghost" id="clr-audio">清空</button>
         </div>
         <div id="pv-audio"></div>
       </div>
 
       <div class="form-section">
-        <div class="form-section-title">封面图（covers 桶）</div>
+        <div class="form-section-title">封面图（阿里云 OSS · covers）</div>
         <div class="dropzone" id="dz-cover">
           <input type="file" id="up-cover" accept="image/jpeg,image/png,image/webp,image/avif" />
           <div class="dropzone-title">${ic('upload', 15)} 拖拽或点击上传封面图（JPG / PNG / WebP）</div>
-          <div class="dropzone-sub">直传 Supabase Storage covers 桶 · 建议正方形高清图</div>
+          <div class="dropzone-sub">支持最大 500MB（阿里云 OSS 分片直传）· 建议正方形高清图</div>
         </div>
         <div id="st-cover"></div>
         <div class="url-input-row">
-          <input type="text" id="f-cover-url" value="${esc(draft.cover_url)}" placeholder="https://... 或内置资源路径" />
+          <input type="text" id="f-cover-url" value="${esc(draft.cover_url)}" placeholder="https://banpai-media.zmokk.cn/covers/... 或内置资源路径" />
           <button type="button" class="btn sm ghost" id="clr-cover">清空</button>
         </div>
         <div id="pv-cover"></div>
@@ -1797,17 +2358,18 @@ function openTrackDrawer(existing) {
 
       <div class="form-section">
         <div class="form-section-title">
-          <span>详情页静音循环氛围视频（videos 桶）</span>
+          <span>详情页静音循环氛围视频（阿里云 OSS · videos）</span>
           <span class="pill dark">模式 1 · 静音画报</span>
         </div>
         <div class="dropzone" id="dz-video">
           <input type="file" id="up-video" accept="video/mp4,video/quicktime,video/webm,.mp4,.mov,.webm" />
           <div class="dropzone-title">${ic('video', 15)} 拖拽或点击上传氛围视频（MP4 / MOV / WebM）</div>
-          <div class="dropzone-sub">直传 Supabase Storage videos 桶 · 上限 100MB · App 端静音循环播放不打断音乐</div>
+          <div class="dropzone-sub">支持最大 500MB（阿里云 OSS 分片直传）· App 端静音循环播放不打断音乐</div>
         </div>
         <div id="st-video"></div>
+        <div id="tip-video"></div>
         <div class="url-input-row">
-          <input type="text" id="f-video-url" value="${esc(draft.video_url)}" placeholder="氛围视频 URL（https://...）" />
+          <input type="text" id="f-video-url" value="${esc(draft.video_url)}" placeholder="https://banpai-media.zmokk.cn/videos/..." />
           <button type="button" class="btn sm ghost" id="clr-video">清空</button>
         </div>
         <div id="pv-video"></div>
@@ -1815,7 +2377,7 @@ function openTrackDrawer(existing) {
         <div class="form-row" style="margin-top:6px">
           <label>视频首帧兜底封面图 URL（可选，留空自动使用歌曲封面）</label>
           <div class="url-input-row">
-            <input type="text" id="f-poster-url" value="${esc(draft.video_poster_url)}" placeholder="https://...（可选）" />
+            <input type="text" id="f-poster-url" value="${esc(draft.video_poster_url)}" placeholder="https://banpai-media.zmokk.cn/covers/...（可选）" />
             <label class="btn sm" style="position:relative;overflow:hidden;cursor:pointer">
               上传
               <input type="file" id="up-poster" accept="image/jpeg,image/png,image/webp,image/avif" style="position:absolute;inset:0;opacity:0;cursor:pointer" />
@@ -1912,87 +2474,140 @@ function openTrackDrawer(existing) {
   bindToggle('#sw-feat', 'is_featured');
   bindToggle('#sw-vip', 'is_member_only');
 
-  const wireDropzone = (dzSel, inputSel, onFile) => {
-    const dz = $(dzSel);
-    const input = $(inputSel);
-    ['dragenter', 'dragover'].forEach((evt) =>
-      dz.addEventListener(evt, (e) => {
-        e.preventDefault();
-        dz.classList.add('dragover');
-      }),
-    );
-    ['dragleave', 'drop'].forEach((evt) =>
-      dz.addEventListener(evt, (e) => {
-        e.preventDefault();
-        dz.classList.remove('dragover');
-      }),
-    );
-    dz.addEventListener('drop', (e) => {
-      const file = e.dataTransfer?.files?.[0];
-      if (file) onFile(file);
-    });
-    input.onchange = () => {
-      const file = input.files?.[0];
-      if (file) onFile(file);
-      input.value = '';
-    };
-  };
-
   wireDropzone('#dz-audio', '#up-audio', async (file) => {
-    $('#st-audio').innerHTML = `<div class="upload-status">正在解析音频时长并上传 ${esc(file.name)}…</div>`;
+    const statusEl = $('#st-audio');
+    if (file.size > MAX_UPLOAD_BYTES) {
+      statusEl.innerHTML = `<div class="upload-status err">音频体积 ${fmtBytes(file.size)} 超出 500MB 上限（阿里云 OSS 分片直传），请压缩后再上传</div>`;
+      return;
+    }
+    const { controller, done } = beginSlotUpload('track-audio');
+    const onProgress = createProgressRenderer(statusEl, file.name, () => controller.cancel());
     try {
-      const sec = await readAudioDurationSec(file);
+      const [sec, uploadRes] = await Promise.all([
+        readAudioDurationSec(file),
+        uploadToOss({
+          folder: 'tracks',
+          file,
+          fallbackContentType: 'audio/mpeg',
+          onProgress,
+          controller,
+        }),
+      ]);
       if (sec > 0) {
         $('#f-dur').value = sec;
         $('#f-dur-fmt').textContent = fmtTime(sec);
       }
-      const { publicUrl } = await uploadToBucket('audio', 'tracks', file);
-      $('#f-audio-url').value = publicUrl;
-      $('#st-audio').innerHTML = `<div class="upload-status ok">音频上传成功${sec > 0 ? `，已自动回填时长 ${fmtTime(sec)}` : ''}</div>`;
+      $('#f-audio-url').value = uploadRes.publicUrl;
+      const modeLabel = uploadRes.mode === 'multipart' ? `（OSS 分片直传 ${uploadRes.totalParts} 片）` : '（OSS 直传）';
+      statusEl.innerHTML = `<div class="upload-status ok">音频上传成功${modeLabel}${sec > 0 ? `，已自动回填时长 ${fmtTime(sec)}` : ''}</div>`;
       refreshAudioPreview();
     } catch (err) {
-      $('#st-audio').innerHTML = `<div class="upload-status err">上传失败：${esc(err.message)}</div>`;
+      if (err?.isCancelled) {
+        statusEl.innerHTML = '<div class="upload-status warn">已取消音频上传，分片缓存已清理</div>';
+      } else {
+        statusEl.innerHTML = `<div class="upload-status err">上传失败：${esc(err.message)}</div>`;
+      }
+    } finally {
+      done();
     }
   });
 
   wireDropzone('#dz-cover', '#up-cover', async (file) => {
-    $('#st-cover').innerHTML = `<div class="upload-status">正在上传封面 ${esc(file.name)}…</div>`;
+    const statusEl = $('#st-cover');
+    if (file.size > MAX_UPLOAD_BYTES) {
+      statusEl.innerHTML = `<div class="upload-status err">封面体积 ${fmtBytes(file.size)} 超出 500MB 上限</div>`;
+      return;
+    }
+    const { controller, done } = beginSlotUpload('track-cover');
+    const onProgress = createProgressRenderer(statusEl, file.name, () => controller.cancel());
     try {
-      const { publicUrl } = await uploadToBucket('covers', 'tracks', file);
+      const { publicUrl } = await uploadToOss({
+        folder: 'covers',
+        file,
+        fallbackContentType: 'image/jpeg',
+        onProgress,
+        controller,
+      });
       $('#f-cover-url').value = publicUrl;
-      $('#st-cover').innerHTML = '<div class="upload-status ok">封面上传成功</div>';
+      statusEl.innerHTML = '<div class="upload-status ok">封面已直传至阿里云 OSS</div>';
       refreshCoverPreview();
       refreshVideoPreview();
     } catch (err) {
-      $('#st-cover').innerHTML = `<div class="upload-status err">上传失败：${esc(err.message)}</div>`;
+      if (err?.isCancelled) {
+        statusEl.innerHTML = '<div class="upload-status warn">已取消封面上传</div>';
+      } else {
+        statusEl.innerHTML = `<div class="upload-status err">上传失败：${esc(err.message)}</div>`;
+      }
+    } finally {
+      done();
     }
   });
 
   wireDropzone('#dz-video', '#up-video', async (file) => {
-    $('#st-video').innerHTML = `<div class="upload-status">正在上传氛围视频 ${esc(file.name)}（${(file.size / 1024 / 1024).toFixed(1)} MB）…</div>`;
+    const statusEl = $('#st-video');
+    const tipEl = $('#tip-video');
+    if (file.size > MAX_UPLOAD_BYTES) {
+      tipEl.innerHTML = '';
+      statusEl.innerHTML = `<div class="upload-status err">视频体积 ${fmtBytes(file.size)} 超出 500MB 上限（支持最大 500MB 阿里云 OSS 分片直传），请先压缩后再上传</div>`;
+      return;
+    }
+    renderVideoOptimizeTip(tipEl, file);
+    const { controller, done } = beginSlotUpload('track-video');
+    const onProgress = createProgressRenderer(statusEl, file.name, () => controller.cancel());
     try {
-      const { publicUrl } = await uploadToBucket('videos', 'tracks', file);
-      $('#f-video-url').value = publicUrl;
-      $('#st-video').innerHTML = '<div class="upload-status ok">氛围视频上传成功，下方已开启静音循环预览</div>';
+      const uploadRes = await uploadToOss({
+        folder: 'videos',
+        file,
+        fallbackContentType: 'video/mp4',
+        onProgress,
+        controller,
+      });
+      $('#f-video-url').value = uploadRes.publicUrl;
+      const modeLabel = uploadRes.mode === 'multipart' ? `，OSS 分片 ${uploadRes.totalParts} 片完成` : '';
+      statusEl.innerHTML = `<div class="upload-status ok">氛围视频上传成功（${fmtBytes(file.size)}${modeLabel}），下方已开启静音循环预览</div>`;
       refreshVideoPreview();
     } catch (err) {
-      $('#st-video').innerHTML = `<div class="upload-status err">上传失败：${esc(err.message)}</div>`;
+      if (err?.isCancelled) {
+        statusEl.innerHTML = '<div class="upload-status warn">已取消氛围视频上传，OSS 分片缓存已清理</div>';
+      } else {
+        statusEl.innerHTML = `<div class="upload-status err">上传失败：${esc(err.message)}</div>`;
+      }
+    } finally {
+      done();
     }
   });
 
   $('#up-poster').onchange = async (e) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
-    $('#st-poster').innerHTML = `<div class="upload-status">正在上传视频首帧图…</div>`;
+    const statusEl = $('#st-poster');
+    if (file.size > MAX_UPLOAD_BYTES) {
+      statusEl.innerHTML = `<div class="upload-status err">首帧图体积 ${fmtBytes(file.size)} 超出 500MB 上限</div>`;
+      return;
+    }
+    const { controller, done } = beginSlotUpload('track-poster');
+    const onProgress = createProgressRenderer(statusEl, file.name, () => controller.cancel());
     try {
-      const { publicUrl } = await uploadToBucket('covers', 'video-posters', file);
+      const { publicUrl } = await uploadToOss({
+        folder: 'covers',
+        file,
+        fallbackContentType: 'image/jpeg',
+        onProgress,
+        controller,
+      });
       $('#f-poster-url').value = publicUrl;
-      $('#st-poster').innerHTML = '<div class="upload-status ok">首帧图上传成功</div>';
+      statusEl.innerHTML = '<div class="upload-status ok">首帧图已直传至阿里云 OSS</div>';
       refreshVideoPreview();
     } catch (err) {
-      $('#st-poster').innerHTML = `<div class="upload-status err">上传失败：${esc(err.message)}</div>`;
+      if (err?.isCancelled) {
+        statusEl.innerHTML = '<div class="upload-status warn">已取消首帧图上传</div>';
+      } else {
+        statusEl.innerHTML = `<div class="upload-status err">上传失败：${esc(err.message)}</div>`;
+      }
+    } finally {
+      done();
     }
-    e.target.value = '';
   };
 
   $('#f-audio-url').oninput = refreshAudioPreview;
@@ -2016,6 +2631,7 @@ function openTrackDrawer(existing) {
   };
   $('#clr-video').onclick = () => {
     $('#f-video-url').value = '';
+    $('#tip-video').innerHTML = '';
     refreshVideoPreview();
   };
   $('#clr-poster').onclick = () => {
@@ -2029,6 +2645,10 @@ function openTrackDrawer(existing) {
 
   $('#trk-cancel').onclick = closeDrawer;
   $('#trk-save').onclick = async () => {
+    if (hasActiveDrawerUploads()) {
+      toast('仍有媒体文件正在上传，请等待完成或先取消上传');
+      return;
+    }
     const title = $('#f-title').value.trim();
     const id = $('#f-id').value.trim();
     if (!title) {
@@ -2173,15 +2793,15 @@ function openSceneDrawer(scene) {
       </div>
 
       <div class="form-section">
-        <div class="form-section-title">场景背景图（covers 桶）</div>
+        <div class="form-section-title">场景背景图（阿里云 OSS · covers）</div>
         <div class="dropzone" id="dz-scene-bg">
           <input type="file" id="up-scene-bg" accept="image/jpeg,image/png,image/webp,image/avif" />
           <div class="dropzone-title">${ic('upload', 15)} 点击或拖拽上传场景高清背景图</div>
-          <div class="dropzone-sub">直传 Supabase Storage covers 桶</div>
+          <div class="dropzone-sub">支持最大 500MB（阿里云 OSS 分片直传）· JPG / PNG / WebP</div>
         </div>
         <div id="st-scene-bg"></div>
         <div class="url-input-row">
-          <input type="text" id="sc-cover" value="${esc(scene.cover_url || '')}" placeholder="https://... 或内置路径" />
+          <input type="text" id="sc-cover" value="${esc(scene.cover_url || '')}" placeholder="https://banpai-media.zmokk.cn/covers/... 或内置路径" />
           <button type="button" class="btn sm ghost" id="clr-sc-cover">清空</button>
         </div>
         <div id="pv-sc-cover"></div>
@@ -2217,23 +2837,42 @@ function openSceneDrawer(scene) {
     renderPreview();
   };
 
-  $('#up-scene-bg').onchange = async (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    $('#st-scene-bg').innerHTML = '<div class="upload-status">正在上传背景图…</div>';
+  wireDropzone('#dz-scene-bg', '#up-scene-bg', async (file) => {
+    const statusEl = $('#st-scene-bg');
+    if (file.size > MAX_UPLOAD_BYTES) {
+      statusEl.innerHTML = `<div class="upload-status err">背景图体积 ${fmtBytes(file.size)} 超出 500MB 上限</div>`;
+      return;
+    }
+    const { controller, done } = beginSlotUpload('scene-bg');
+    const onProgress = createProgressRenderer(statusEl, file.name, () => controller.cancel());
     try {
-      const { publicUrl } = await uploadToBucket('covers', 'scenes', file);
+      const { publicUrl } = await uploadToOss({
+        folder: 'covers',
+        file,
+        fallbackContentType: 'image/jpeg',
+        onProgress,
+        controller,
+      });
       $('#sc-cover').value = publicUrl;
-      $('#st-scene-bg').innerHTML = '<div class="upload-status ok">背景图上传成功</div>';
+      statusEl.innerHTML = '<div class="upload-status ok">背景图已直传至阿里云 OSS</div>';
       renderPreview();
     } catch (err) {
-      $('#st-scene-bg').innerHTML = `<div class="upload-status err">上传失败：${esc(err.message)}</div>`;
+      if (err?.isCancelled) {
+        statusEl.innerHTML = '<div class="upload-status warn">已取消背景图上传</div>';
+      } else {
+        statusEl.innerHTML = `<div class="upload-status err">上传失败：${esc(err.message)}</div>`;
+      }
+    } finally {
+      done();
     }
-    e.target.value = '';
-  };
+  });
 
   $('#sc-cancel').onclick = closeDrawer;
   $('#sc-save').onclick = async () => {
+    if (hasActiveDrawerUploads()) {
+      toast('背景图仍在上传中，请等待完成或先取消上传');
+      return;
+    }
     const poem = $('#sc-poem')
       .value.split('\n')
       .map((l) => l.trim())
@@ -2394,16 +3033,18 @@ function openPlaylistDrawer(existing) {
       </div>
 
       <div class="form-section">
-        <div class="form-section-title">歌单封面（covers 桶）</div>
+        <div class="form-section-title">歌单封面（阿里云 OSS · playlists）</div>
         <div class="dropzone" id="dz-pl-cover">
           <input type="file" id="up-pl-cover" accept="image/jpeg,image/png,image/webp,image/avif" />
-          <div class="dropzone-title">${ic('upload', 15)} 点击上传歌单封面</div>
+          <div class="dropzone-title">${ic('upload', 15)} 点击或拖拽上传歌单封面</div>
+          <div class="dropzone-sub">支持最大 500MB（阿里云 OSS 分片直传）· JPG / PNG / WebP</div>
         </div>
         <div id="st-pl-cover"></div>
         <div class="url-input-row">
-          <input type="text" id="pl-cover" value="${esc(existing?.cover_url || '')}" placeholder="https://... 或内置路径" />
+          <input type="text" id="pl-cover" value="${esc(existing?.cover_url || '')}" placeholder="https://banpai-media.zmokk.cn/playlists/... 或内置路径" />
           <button type="button" class="btn sm ghost" id="clr-pl-cover">清空</button>
         </div>
+        <div id="pv-pl-cover"></div>
       </div>
 
       <div class="form-section">
@@ -2427,20 +3068,50 @@ function openPlaylistDrawer(existing) {
     $('#pl-public').classList.toggle('on', isPublic);
   };
 
-  $('#up-pl-cover').onchange = async (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    $('#st-pl-cover').innerHTML = '<div class="upload-status">正在上传封面…</div>';
-    try {
-      const { publicUrl } = await uploadToBucket('covers', 'playlists', file);
-      $('#pl-cover').value = publicUrl;
-      $('#st-pl-cover').innerHTML = '<div class="upload-status ok">封面上传成功</div>';
-    } catch (err) {
-      $('#st-pl-cover').innerHTML = `<div class="upload-status err">${esc(err.message)}</div>`;
-    }
-    e.target.value = '';
+  const renderPlaylistCoverPreview = () => {
+    const url = $('#pl-cover').value.trim();
+    $('#pv-pl-cover').innerHTML = isRemoteUrl(url)
+      ? `<div class="media-preview-row"><img class="cover-preview-box" src="${esc(url)}" alt="歌单封面预览" /><div class="muted" style="font-size:12px;word-break:break-all">线上高清封面已就绪</div></div>`
+      : url
+        ? `<div class="muted" style="font-size:12px">当前内置路径：<code>${esc(url)}</code></div>`
+        : '';
   };
-  $('#clr-pl-cover').onclick = () => ($('#pl-cover').value = '');
+  renderPlaylistCoverPreview();
+  $('#pl-cover').oninput = renderPlaylistCoverPreview;
+
+  wireDropzone('#dz-pl-cover', '#up-pl-cover', async (file) => {
+    const statusEl = $('#st-pl-cover');
+    if (file.size > MAX_UPLOAD_BYTES) {
+      statusEl.innerHTML = `<div class="upload-status err">封面体积 ${fmtBytes(file.size)} 超出 500MB 上限</div>`;
+      return;
+    }
+    const { controller, done } = beginSlotUpload('playlist-cover');
+    const onProgress = createProgressRenderer(statusEl, file.name, () => controller.cancel());
+    try {
+      const { publicUrl } = await uploadToOss({
+        folder: 'playlists',
+        file,
+        fallbackContentType: 'image/jpeg',
+        onProgress,
+        controller,
+      });
+      $('#pl-cover').value = publicUrl;
+      statusEl.innerHTML = '<div class="upload-status ok">封面已直传至阿里云 OSS</div>';
+      renderPlaylistCoverPreview();
+    } catch (err) {
+      if (err?.isCancelled) {
+        statusEl.innerHTML = '<div class="upload-status warn">已取消封面上传</div>';
+      } else {
+        statusEl.innerHTML = `<div class="upload-status err">上传失败：${esc(err.message)}</div>`;
+      }
+    } finally {
+      done();
+    }
+  });
+  $('#clr-pl-cover').onclick = () => {
+    $('#pl-cover').value = '';
+    renderPlaylistCoverPreview();
+  };
 
   const renderTrackSelectors = () => {
     $('#pl-count').textContent = `已选 ${selectedIds.length} 首`;
@@ -2519,6 +3190,10 @@ function openPlaylistDrawer(existing) {
 
   $('#pl-cancel').onclick = closeDrawer;
   $('#pl-save').onclick = async () => {
+    if (hasActiveDrawerUploads()) {
+      toast('封面仍在上传中，请等待完成或先取消上传');
+      return;
+    }
     const title = $('#pl-title').value.trim();
     if (!title) {
       toast('请填写歌单名称');
@@ -2923,15 +3598,16 @@ function openOnboardingDrawer(existing) {
       </div>
 
       <div class="form-section">
-        <div class="form-section-title">高清视频直传（videos/onboarding/，上限 100MB）</div>
+        <div class="form-section-title">高清视频直传（阿里云 OSS · onboarding）</div>
         <div class="dropzone" id="dz-ob-video">
-          <input type="file" id="up-ob-video" accept="video/mp4,video/quicktime,video/webm" />
-          <div class="dropzone-title">${ic('upload', 15)} 点击或拖拽上传竖屏高清视频</div>
-          <div class="dropzone-sub">支持 MP4 / MOV / WebM，上传后将自动截取高清首帧作为海报图</div>
+          <input type="file" id="up-ob-video" accept="video/mp4,video/quicktime,video/webm,.mp4,.mov,.webm" />
+          <div class="dropzone-title">${ic('upload', 15)} 点击或拖拽上传竖屏高清视频（MP4 / MOV / WebM）</div>
+          <div class="dropzone-sub">支持最大 500MB（阿里云 OSS 分片直传）· 上传后将自动截取高清首帧作为海报图</div>
         </div>
         <div id="st-ob-video"></div>
+        <div id="tip-ob-video"></div>
         <div class="url-input-row">
-          <input type="url" id="ob-video-url" value="${esc(existing?.video_url || '')}" placeholder="https://.../storage/v1/object/public/videos/onboarding/..." />
+          <input type="url" id="ob-video-url" value="${esc(existing?.video_url || '')}" placeholder="https://banpai-media.zmokk.cn/onboarding/..." />
           <button type="button" class="btn sm ghost" id="clr-ob-video">清空</button>
         </div>
       </div>
@@ -2947,7 +3623,7 @@ function openOnboardingDrawer(existing) {
         </div>
         <div id="st-ob-poster"></div>
         <div class="url-input-row">
-          <input type="url" id="ob-poster-url" value="${esc(existing?.poster_url || '')}" placeholder="https://.../storage/v1/object/public/covers/onboarding/..." />
+          <input type="url" id="ob-poster-url" value="${esc(existing?.poster_url || '')}" placeholder="https://banpai-media.zmokk.cn/onboarding/..." />
           <button type="button" class="btn sm ghost" id="clr-ob-poster">清空</button>
         </div>
       </div>
@@ -2994,17 +3670,28 @@ function openOnboardingDrawer(existing) {
   };
 
   const handleVideoFile = async (file) => {
-    if (file.size > 100 * 1024 * 1024) {
-      $('#st-ob-video').innerHTML = '<div class="upload-status err">视频体积超过 100MB 上限，请先压缩为 H.264 MP4 后上传</div>';
+    const statusEl = $('#st-ob-video');
+    const tipEl = $('#tip-ob-video');
+    if (file.size > MAX_UPLOAD_BYTES) {
+      tipEl.innerHTML = '';
+      statusEl.innerHTML = `<div class="upload-status err">视频体积 ${fmtBytes(file.size)} 超过 500MB 上限（支持最大 500MB 阿里云 OSS 分片直传），请先压缩后上传</div>`;
       return;
     }
-    const mb = (file.size / 1024 / 1024).toFixed(1);
-    $('#st-ob-video').innerHTML = `<div class="upload-status">正在上传视频 ${esc(file.name)}（${mb} MB）并抽取首帧海报…</div>`;
+    renderVideoOptimizeTip(tipEl, file);
+    const { controller, done } = beginSlotUpload('ob-video');
+    const onProgress = createProgressRenderer(statusEl, file.name, () => controller.cancel());
     try {
       const [uploadRes, posterBlob] = await Promise.all([
-        uploadToBucket('videos', 'onboarding', file),
+        uploadToOss({
+          folder: 'onboarding',
+          file,
+          fallbackContentType: 'video/mp4',
+          onProgress,
+          controller,
+        }),
         extractVideoPosterBlob(file),
       ]);
+      if (controller.cancelled) throw new UploadCancelledError();
       $('#ob-video-url').value = uploadRes.publicUrl;
       let posterNote = '';
       if (posterBlob) {
@@ -3012,58 +3699,68 @@ function openOnboardingDrawer(existing) {
           const posterFile = new File([posterBlob], `${file.name.replace(/\.[^.]+$/, '')}-poster.jpg`, {
             type: 'image/jpeg',
           });
-          const posterRes = await uploadToBucket('covers', 'onboarding', posterFile);
+          const posterRes = await uploadToOss({
+            folder: 'onboarding',
+            file: posterFile,
+            fallbackContentType: 'image/jpeg',
+            controller,
+          });
           $('#ob-poster-url').value = posterRes.publicUrl;
-          $('#st-ob-poster').innerHTML = '<div class="upload-status ok">已自动截取高清首帧并上传至 covers/onboarding/</div>';
+          $('#st-ob-poster').innerHTML = '<div class="upload-status ok">已自动截取高清首帧并直传至阿里云 OSS</div>';
           posterNote = '，并已自动生成高清首帧图';
         } catch (pErr) {
-          $('#st-ob-poster').innerHTML = `<div class="upload-status err">首帧上传失败（可手动补传）：${esc(pErr.message)}</div>`;
+          if (!pErr?.isCancelled) {
+            $('#st-ob-poster').innerHTML = `<div class="upload-status err">首帧上传失败（可手动补传）：${esc(pErr.message)}</div>`;
+          }
         }
       }
-      $('#st-ob-video').innerHTML = `<div class="upload-status ok">高清视频上传成功（${mb} MB）${posterNote}</div>`;
+      const modeLabel = uploadRes.mode === 'multipart' ? `，OSS 分片 ${uploadRes.totalParts} 片完成` : '';
+      statusEl.innerHTML = `<div class="upload-status ok">高清视频上传成功（${fmtBytes(file.size)}${modeLabel}）${posterNote}</div>`;
       renderPhonePreview();
     } catch (err) {
-      $('#st-ob-video').innerHTML = `<div class="upload-status err">上传失败：${esc(err.message)}</div>`;
+      if (err?.isCancelled) {
+        statusEl.innerHTML = '<div class="upload-status warn">已取消引导视频上传，OSS 分片缓存已清理</div>';
+      } else {
+        statusEl.innerHTML = `<div class="upload-status err">上传失败：${esc(err.message)}</div>`;
+      }
+    } finally {
+      done();
     }
   };
 
-  const dz = $('#dz-ob-video');
-  const upVid = $('#up-ob-video');
-  ['dragenter', 'dragover'].forEach((evt) =>
-    dz.addEventListener(evt, (e) => {
-      e.preventDefault();
-      dz.classList.add('dragover');
-    }),
-  );
-  ['dragleave', 'drop'].forEach((evt) =>
-    dz.addEventListener(evt, (e) => {
-      e.preventDefault();
-      dz.classList.remove('dragover');
-    }),
-  );
-  dz.addEventListener('drop', (e) => {
-    const file = e.dataTransfer?.files?.[0];
-    if (file) handleVideoFile(file);
-  });
-  upVid.onchange = () => {
-    const file = upVid.files?.[0];
-    if (file) handleVideoFile(file);
-    upVid.value = '';
-  };
+  wireDropzone('#dz-ob-video', '#up-ob-video', handleVideoFile);
 
   $('#up-ob-poster').onchange = async (e) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
-    $('#st-ob-poster').innerHTML = '<div class="upload-status">正在上传首帧封面图…</div>';
+    const statusEl = $('#st-ob-poster');
+    if (file.size > MAX_UPLOAD_BYTES) {
+      statusEl.innerHTML = `<div class="upload-status err">首帧封面体积 ${fmtBytes(file.size)} 超出 500MB 上限</div>`;
+      return;
+    }
+    const { controller, done } = beginSlotUpload('ob-poster');
+    const onProgress = createProgressRenderer(statusEl, file.name, () => controller.cancel());
     try {
-      const { publicUrl } = await uploadToBucket('covers', 'onboarding', file);
+      const { publicUrl } = await uploadToOss({
+        folder: 'onboarding',
+        file,
+        fallbackContentType: 'image/jpeg',
+        onProgress,
+        controller,
+      });
       $('#ob-poster-url').value = publicUrl;
-      $('#st-ob-poster').innerHTML = '<div class="upload-status ok">首帧封面上传成功</div>';
+      statusEl.innerHTML = '<div class="upload-status ok">首帧封面已直传至阿里云 OSS</div>';
       renderPhonePreview();
     } catch (err) {
-      $('#st-ob-poster').innerHTML = `<div class="upload-status err">上传失败：${esc(err.message)}</div>`;
+      if (err?.isCancelled) {
+        statusEl.innerHTML = '<div class="upload-status warn">已取消首帧封面上传</div>';
+      } else {
+        statusEl.innerHTML = `<div class="upload-status err">上传失败：${esc(err.message)}</div>`;
+      }
+    } finally {
+      done();
     }
-    e.target.value = '';
   };
 
   ['#ob-video-url', '#ob-poster-url', '#ob-title', '#ob-subtitle', '#ob-slot'].forEach((sel) => {
@@ -3072,6 +3769,7 @@ function openOnboardingDrawer(existing) {
   });
   $('#clr-ob-video').onclick = () => {
     $('#ob-video-url').value = '';
+    $('#tip-ob-video').innerHTML = '';
     renderPhonePreview();
   };
   $('#clr-ob-poster').onclick = () => {
@@ -3083,6 +3781,10 @@ function openOnboardingDrawer(existing) {
 
   $('#ob-cancel').onclick = closeDrawer;
   $('#ob-save').onclick = async () => {
+    if (hasActiveDrawerUploads()) {
+      toast('视频或海报仍在上传中，请等待完成或先取消上传');
+      return;
+    }
     const title = $('#ob-title').value.trim();
     const videoUrl = $('#ob-video-url').value.trim();
     const dur = Math.max(2, Math.min(60, Number.parseInt($('#ob-dur').value, 10) || 5));
