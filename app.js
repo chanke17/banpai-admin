@@ -35,6 +35,8 @@ const ICONS = {
   userPlus: '<path d="M15 19v-1.5a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4V19"/><circle cx="8.5" cy="7.5" r="3.25"/><path d="M19 8v6M16 11h6"/>',
   activity: '<path d="M3 12h4l2.5-6.5 4.5 13 2.5-6.5H21"/>',
   spark: '<path d="M12 3.5 14.4 9.6 20.5 12l-6.1 2.4L12 20.5l-2.4-6.1L3.5 12l6.1-2.4Z"/>',
+  waves: '<path d="M3 9c2.2 0 2.2-2.5 4.5-2.5S9.8 9 12 9s2.2-2.5 4.5-2.5S18.8 9 21 9M3 15c2.2 0 2.2-2.5 4.5-2.5S9.8 15 12 15s2.2-2.5 4.5-2.5S18.8 15 21 15"/>',
+  layers: '<path d="m12 3 9 4.5-9 4.5-9-4.5Z"/><path d="m3 12 9 4.5 9-4.5"/><path d="m3 16.5 9 4.5 9-4.5"/>',
 };
 
 const ic = (name, size = 17) =>
@@ -166,6 +168,8 @@ const state = {
   diaries: [],
   onboardingVideos: [],
   reports: [],
+  ambientSounds: [],
+  recommendedCombos: [],
   userMetrics: null,
   userMetricsError: null,
   // Filters
@@ -174,6 +178,7 @@ const state = {
   trackPub: 'all',
   trackVideo: 'all',
   trackSort: 'sort_order',
+  ambientCategory: 'all',
   playlistKind: 'all',
   diaryFilter: 'all',
   diaryTab: 'posts',
@@ -185,6 +190,8 @@ const ROUTES = [
   {
     group: '内容管理',
     items: [
+      ['ambient', '白噪音库', 'waves'],
+      ['combos', '推荐组合', 'layers'],
       ['tracks', '歌曲管理', 'music'],
       ['onboarding', '开屏引导', 'video'],
       ['scenes', '首页场景', 'scene'],
@@ -192,7 +199,7 @@ const ROUTES = [
       ['quotes', '每日诗句', 'quote'],
     ],
   },
-  { group: '社区运营', items: [['diary', '声音日记审核', 'diary']] },
+  { group: '社区运营', items: [['diary', '半拍小窝', 'diary']] },
 ];
 
 const ROUTE_TITLES = Object.fromEntries(
@@ -264,23 +271,36 @@ async function fetchAllData(showToastOnDone = false) {
   if (!supabase || !state.isAdmin) return;
   state.loadingData = true;
   try {
-    const [tracksRes, scenesRes, playlistsRes, linksRes, quotesRes, diariesRes, onboardingRes, reportsRes, metricsRes] =
-      await Promise.all([
-        supabase.from('tracks').select('*').order('sort_order', { ascending: true }).order('updated_at', { ascending: false }),
-        supabase.from('scenes').select('*').order('sort_order', { ascending: true }),
-        supabase.from('playlists').select('*').in('kind', ['official', 'album']).order('sort_order', { ascending: true }),
-        supabase.from('playlist_tracks').select('*').order('position', { ascending: true }),
-        supabase.from('daily_quotes').select('*').order('publish_date', { ascending: false }),
-        supabase.from('diary_posts').select('*').order('created_at', { ascending: false }).limit(120),
-        supabase
-          .from('onboarding_videos')
-          .select('*')
-          .order('slot', { ascending: true })
-          .order('sort_order', { ascending: true })
-          .order('created_at', { ascending: true }),
-        supabase.from('content_reports').select('*').order('created_at', { ascending: false }).limit(120),
-        supabase.rpc('get_admin_user_metrics', { p_days: 14 }),
-      ]);
+    const [
+      tracksRes,
+      scenesRes,
+      playlistsRes,
+      linksRes,
+      quotesRes,
+      diariesRes,
+      onboardingRes,
+      reportsRes,
+      ambientRes,
+      combosRes,
+      metricsRes,
+    ] = await Promise.all([
+      supabase.from('tracks').select('*').order('sort_order', { ascending: true }).order('updated_at', { ascending: false }),
+      supabase.from('scenes').select('*').order('sort_order', { ascending: true }),
+      supabase.from('playlists').select('*').in('kind', ['official', 'album']).order('sort_order', { ascending: true }),
+      supabase.from('playlist_tracks').select('*').order('position', { ascending: true }),
+      supabase.from('daily_quotes').select('*').order('publish_date', { ascending: false }),
+      supabase.from('diary_posts').select('*').order('created_at', { ascending: false }).limit(120),
+      supabase
+        .from('onboarding_videos')
+        .select('*')
+        .order('slot', { ascending: true })
+        .order('sort_order', { ascending: true })
+        .order('created_at', { ascending: true }),
+      supabase.from('content_reports').select('*').order('created_at', { ascending: false }).limit(120),
+      supabase.from('ambient_sounds').select('*').order('sort_order', { ascending: true }).order('id', { ascending: true }),
+      supabase.from('recommended_combos').select('*').order('sort_order', { ascending: true }).order('id', { ascending: true }),
+      supabase.rpc('get_admin_user_metrics', { p_days: 14 }),
+    ]);
 
     if (metricsRes.error) {
       state.userMetricsError = metricsRes.error.message || '暂无法拉取用户增长与活跃统计';
@@ -301,6 +321,8 @@ async function fetchAllData(showToastOnDone = false) {
       state.diaries = diariesRes.data || [];
       state.onboardingVideos = onboardingRes.error ? [] : onboardingRes.data || [];
       state.reports = reportsRes.error ? [] : reportsRes.data || [];
+      state.ambientSounds = ambientRes.error ? [] : ambientRes.data || [];
+      state.recommendedCombos = combosRes.error ? [] : combosRes.data || [];
       if (showToastOnDone) {
         toast(metricsRes.error ? '内容数据已刷新，用户统计暂不可用' : '已从 Supabase 同步最新线上数据');
       }
@@ -1358,6 +1380,8 @@ function renderWorkspace() {
   const pendingDiaries = state.diaries.filter((d) => d.moderation_status === 'pending').length;
   const pendingReports = state.reports.filter((r) => r.status === 'pending').length;
   const activeOnboardingCount = state.onboardingVideos.filter((v) => v.is_active).length;
+  const activeAmbientCount = state.ambientSounds.filter((a) => a.is_active).length;
+  const activeCombosCount = state.recommendedCombos.filter((c) => c.is_active).length;
 
   const navHtml = ROUTES.map(
     (g) => `
@@ -1366,6 +1390,8 @@ function renderWorkspace() {
         ${g.items
           .map(([key, label, icon]) => {
             let badge = '';
+            if (key === 'ambient') badge = `<span class="count">${activeAmbientCount}</span>`;
+            if (key === 'combos') badge = `<span class="count">${activeCombosCount}</span>`;
             if (key === 'tracks') badge = `<span class="count">${state.tracks.length}</span>`;
             if (key === 'onboarding') badge = `<span class="count">${activeOnboardingCount}</span>`;
             if (key === 'diary' && pendingDiaries + pendingReports > 0) {
@@ -1449,6 +1475,8 @@ function renderWorkspace() {
 
   const view = $('#view');
   if (cur === 'dashboard') renderDashboard(view);
+  else if (cur === 'ambient') renderAmbientView(view);
+  else if (cur === 'combos') renderCombosView(view);
   else if (cur === 'tracks') renderTracksView(view);
   else if (cur === 'onboarding') renderOnboardingView(view);
   else if (cur === 'scenes') renderScenesView(view);
@@ -1744,7 +1772,7 @@ function renderUserGrowthSection() {
         <div class="card-b" style="padding-top:12px">
           ${renderTrendChartHtml(m)}
           <div class="analytics-footnote">
-            <span>口径说明：所有日期与去重窗口均基于东八区（UTC+8 / ${esc(tzLabel)}）自然日，综合账号注册、活跃心跳、听歌记录、声音日记与收藏行为计算。</span>
+            <span>口径说明：所有日期与去重窗口均基于东八区（UTC+8 / ${esc(tzLabel)}）自然日，综合账号注册、活跃心跳、听歌记录、半拍小窝与收藏行为计算。</span>
           </div>
         </div>
       </div>
@@ -1835,25 +1863,25 @@ function renderDashboard(el) {
     <div class="section-head mt-lg">
       <div class="section-head-left">
         <h2>内容库与社区</h2>
-        <span class="muted" style="font-size:12px">线上曲目、氛围视频与声音日记实时概览</span>
+        <span class="muted" style="font-size:12px">线上曲目、白噪音库、推荐组合与半拍小窝实时概览</span>
       </div>
     </div>
 
     <div class="grid g-6">
+      <div class="card kpi clickable" data-go="ambient">
+        <div class="label"><span>白噪音库</span>${ic('waves', 15)}</div>
+        <div class="value">${state.ambientSounds.filter((a) => a.is_active).length}</div>
+        <div class="meta">哄睡专用 ${state.ambientSounds.filter((a) => a.category === 'baby').length} · 自然声景 ${state.ambientSounds.filter((a) => a.category === 'nature').length}</div>
+      </div>
+      <div class="card kpi clickable" data-go="combos">
+        <div class="label"><span>推荐组合</span>${ic('layers', 15)}</div>
+        <div class="value">${state.recommendedCombos.filter((c) => c.is_active).length}</div>
+        <div class="meta">共 ${state.recommendedCombos.length} 组首页哄睡固定搭配</div>
+      </div>
       <div class="card kpi clickable" data-go="tracks">
         <div class="label"><span>线上曲目总数</span>${ic('music', 15)}</div>
         <div class="value">${totalTracks}</div>
-        <div class="meta">精选 ${featuredTracks} 首 · VIP ${state.tracks.filter((t) => t.is_member_only).length} 首</div>
-      </div>
-      <div class="card kpi clickable" data-go="tracks">
-        <div class="label"><span>已配氛围视频</span>${ic('video', 15)}</div>
-        <div class="value">${videoTracks}</div>
-        <div class="meta">覆盖率 ${totalTracks ? Math.round((videoTracks / totalTracks) * 100) : 0}%（App 静音循环）</div>
-      </div>
-      <div class="card kpi clickable" data-go="tracks">
-        <div class="label"><span>已上架曲目</span>${ic('check', 15)}</div>
-        <div class="value">${publishedTracks}</div>
-        <div class="meta">下架 / 草稿 ${totalTracks - publishedTracks} 首</div>
+        <div class="meta">已上架 ${publishedTracks} · 氛围视频 ${videoTracks}</div>
       </div>
       <div class="card kpi clickable" data-go="scenes">
         <div class="label"><span>首页沉浸场景</span>${ic('scene', 15)}</div>
@@ -1866,9 +1894,9 @@ function renderDashboard(el) {
         <div class="meta">官方 ${state.playlists.filter((p) => p.kind === 'official').length} · 专辑 ${state.playlists.filter((p) => p.kind === 'album').length}</div>
       </div>
       <div class="card kpi clickable" data-go="diary">
-        <div class="label"><span>声音日记</span>${ic('diary', 15)}</div>
+        <div class="label"><span>半拍小窝</span>${ic('diary', 15)}</div>
         <div class="value">${totalDiaries}</div>
-        <div class="meta">${pendingDiaries > 0 ? `待审核 ${pendingDiaries} 条` : '全部已处理'}</div>
+        <div class="meta">${pendingDiaries > 0 ? `待审核 ${pendingDiaries} 条` : `公开 ${state.diaries.filter((d) => d.is_public !== false && d.visibility !== 'private').length} 条`}</div>
       </div>
     </div>
 
@@ -1930,28 +1958,34 @@ function renderDashboard(el) {
 
       <section class="card">
         <div class="card-h">
-          <h2>最新声音日记</h2>
+          <h2>最新半拍小窝</h2>
           <div class="grow"></div>
-          <button type="button" class="btn sm" data-go="diary">前往审核</button>
+          <button type="button" class="btn sm" data-go="diary">前往管理</button>
         </div>
         <div class="card-b" style="padding-top:8px">
           ${
             recentDiaries.length
               ? recentDiaries
                   .map(
-                    (d) => `
+                    (d) => {
+                      const isPrivate = d.is_public === false || d.visibility === 'private';
+                      return `
                 <div style="padding:12px 0;border-bottom:1px solid var(--line)">
                   <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
                     <b style="font-size:13.5px">${esc(d.author_name)}</b>
-                    <span class="pill ${d.moderation_status === 'approved' ? 'good' : d.moderation_status === 'pending' ? 'warn' : 'bad'}">${esc(diaryStatusLabel(d.moderation_status))}</span>
+                    <div style="display:flex;gap:6px;align-items:center">
+                      <span class="pill ${isPrivate ? 'dark' : 'good'}">${isPrivate ? '私密' : '公开'}</span>
+                      <span class="pill ${d.moderation_status === 'approved' ? 'good' : d.moderation_status === 'pending' ? 'warn' : 'bad'}">${esc(diaryStatusLabel(d.moderation_status))}</span>
+                    </div>
                   </div>
                   <div style="margin-top:5px;font-size:13px;color:var(--ink-2);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">${esc(d.content)}</div>
-                  <div class="muted" style="font-size:11.5px;margin-top:5px">${esc(d.mood)} · ${fmtDateTime(d.created_at)}</div>
+                  <div class="muted" style="font-size:11.5px;margin-top:5px">${esc(d.topic_tag || d.mood)}${d.baby_age_label ? ` · ${esc(d.baby_age_label)}` : ''} · ${fmtDateTime(d.created_at)}</div>
                 </div>
-              `,
+              `;
+                    },
                   )
                   .join('')
-              : '<div class="empty">暂无声音日记</div>'
+              : '<div class="empty">暂无半拍小窝内容</div>'
           }
         </div>
       </section>
@@ -3831,7 +3865,7 @@ function openOnboardingDrawer(existing) {
   };
 }
 
-/* ---------------- 页面 6：声音日记审核 & 用户举报 ---------------- */
+/* ---------------- 页面 6：半拍小窝审核 & 用户举报 ---------------- */
 function diaryStatusLabel(status) {
   return (
     {
@@ -3856,11 +3890,945 @@ function reportStatusLabel(status) {
 function reportTargetLabel(type) {
   return (
     {
-      diary_post: '声音日记',
+      diary_post: '半拍小窝',
       diary_comment: '评论',
       user: '用户',
     }[type] || type
   );
+}
+
+/* ---------------- 页面：白噪音库（public.ambient_sounds） ---------------- */
+function ambientCategoryLabel(cat) {
+  return cat === 'baby' ? '哄睡专用' : '自然声景';
+}
+
+function ambientNameById(id) {
+  return state.ambientSounds.find((a) => a.id === id)?.name || id || '—';
+}
+
+function trackTitleById(id) {
+  return state.tracks.find((t) => t.id === id)?.title || id || '—';
+}
+
+function fmtPct(v) {
+  const num = Math.max(0, Math.min(1, Number(v) || 0));
+  return `${Math.round(num * 100)}%`;
+}
+
+function renderAmbientView(el) {
+  const babyCount = state.ambientSounds.filter((a) => a.category === 'baby').length;
+  const natureCount = state.ambientSounds.filter((a) => a.category === 'nature').length;
+  const list = state.ambientSounds
+    .filter((a) => state.ambientCategory === 'all' || a.category === state.ambientCategory)
+    .sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0) || String(a.id).localeCompare(String(b.id)));
+
+  el.innerHTML = `
+    <div class="toolbar">
+      <div class="seg">
+        <button type="button" class="${state.ambientCategory === 'all' ? 'on' : ''}" data-acat="all">全部 (${state.ambientSounds.length})</button>
+        <button type="button" class="${state.ambientCategory === 'baby' ? 'on' : ''}" data-acat="baby">哄睡专用 (${babyCount})</button>
+        <button type="button" class="${state.ambientCategory === 'nature' ? 'on' : ''}" data-acat="nature">自然声景 (${natureCount})</button>
+      </div>
+      <div class="grow"></div>
+      <span class="muted" style="font-size:12px">已启用 ${state.ambientSounds.filter((a) => a.is_active).length} / ${state.ambientSounds.length}</span>
+      <button type="button" class="btn primary sm" id="btn-new-ambient">${ic('plus', 14)} 新增白噪音</button>
+    </div>
+
+    <div class="card">
+      <div class="card-b table-wrap">
+        ${
+          list.length
+            ? `
+          <table>
+            <thead>
+              <tr>
+                <th>白噪音</th>
+                <th>分类</th>
+                <th>线上试听（OSS）</th>
+                <th>混音参数</th>
+                <th>排序</th>
+                <th>启用</th>
+                <th class="r">操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${list
+                .map(
+                  (a) => `
+                <tr>
+                  <td>
+                    <div class="cell-media">
+                      ${renderThumb(a.cover_url, a.name, a.category === 'baby' ? '#F3E5DE' : '#DCEBE4')}
+                      <div>
+                        <b>${esc(a.name)}</b>
+                        <small>${esc(a.subtitle || '—')} · <code>${esc(a.id)}</code></small>
+                      </div>
+                    </div>
+                  </td>
+                  <td>
+                    <span class="pill ${a.category === 'baby' ? 'coral' : 'sky'}">${esc(ambientCategoryLabel(a.category))}</span>
+                  </td>
+                  <td>
+                    ${
+                      isRemoteUrl(a.audio_url)
+                        ? `<audio class="ambient-inline-audio" controls preload="none" loop src="${esc(a.audio_url)}"></audio>`
+                        : '<span class="pill warn">未配置音频</span>'
+                    }
+                  </td>
+                  <td>
+                    <div class="vol-meter-stack">
+                      <div class="vol-meter-row">
+                        <div class="vol-meter-head"><span>默认音量</span><b class="num">${fmtPct(a.default_volume)}</b></div>
+                        <div class="vol-meter-track"><div class="vol-meter-fill" style="width:${fmtPct(a.default_volume)}"></div></div>
+                      </div>
+                      <div class="vol-meter-row">
+                        <div class="vol-meter-head"><span>叠放音乐压低</span><b class="num">${fmtPct(a.music_duck_ratio)}</b></div>
+                        <div class="vol-meter-track"><div class="vol-meter-fill secondary" style="width:${fmtPct(a.music_duck_ratio)}"></div></div>
+                      </div>
+                    </div>
+                  </td>
+                  <td class="num">${a.sort_order ?? 0}</td>
+                  <td>
+                    <button type="button" class="switch ${a.is_active ? 'on' : ''}" data-amb-toggle="${esc(a.id)}" aria-label="切换启用状态"></button>
+                  </td>
+                  <td class="r">
+                    <div style="display:inline-flex;gap:6px;align-items:center">
+                      <button type="button" class="btn ghost sm" data-edit-amb="${esc(a.id)}">${ic('edit', 14)} 编辑</button>
+                      <button type="button" class="btn ghost sm bad" data-del-amb="${esc(a.id)}">${ic('trash', 14)}</button>
+                    </div>
+                  </td>
+                </tr>
+              `,
+                )
+                .join('')}
+            </tbody>
+          </table>
+        `
+            : '<div class="empty"><b>当前分类下暂无白噪音</b>点击右上角「新增白噪音」上传 MP3 循环声景</div>'
+        }
+      </div>
+    </div>
+  `;
+
+  $$('[data-acat]', el).forEach((btn) => {
+    btn.onclick = () => {
+      state.ambientCategory = btn.dataset.acat;
+      renderAmbientView(el);
+    };
+  });
+
+  $('#btn-new-ambient', el).onclick = () => openAmbientDrawer(null);
+
+  $$('[data-amb-toggle]', el).forEach((sw) => {
+    sw.onclick = async () => {
+      const id = sw.dataset.ambToggle;
+      const item = state.ambientSounds.find((a) => a.id === id);
+      if (!item) return;
+      const next = !item.is_active;
+      sw.disabled = true;
+      const { error } = await supabase.from('ambient_sounds').update({ is_active: next }).eq('id', id);
+      sw.disabled = false;
+      if (error) {
+        toast(`更新状态失败：${error.message}`);
+        return;
+      }
+      item.is_active = next;
+      toast(`「${item.name}」已${next ? '启用' : '停用'}`);
+      renderWorkspace();
+    };
+  });
+
+  $$('[data-edit-amb]', el).forEach((btn) => {
+    btn.onclick = () => {
+      const item = state.ambientSounds.find((a) => a.id === btn.dataset.editAmb);
+      if (item) openAmbientDrawer(item);
+    };
+  });
+
+  $$('[data-del-amb]', el).forEach((btn) => {
+    btn.onclick = () => {
+      const id = btn.dataset.delAmb;
+      const item = state.ambientSounds.find((a) => a.id === id);
+      if (!item) return;
+      const usedBy = state.recommendedCombos.filter(
+        (c) => c.secondary_ambient_id === id || c.primary_ambient_id === id,
+      );
+      if (usedBy.length > 0) {
+        toast(`无法删除：正被推荐组合「${usedBy.map((c) => c.title).join('、')}」引用，请先调整对应组合`);
+        return;
+      }
+      openConfirm({
+        title: `删除白噪音「${item.name}」？`,
+        message: '删除后 App 与小程序将不再拉取该白噪音，此操作不可撤销。',
+        onConfirm: async () => {
+          const { error } = await supabase.from('ambient_sounds').delete().eq('id', id);
+          if (error) throw error;
+          state.ambientSounds = state.ambientSounds.filter((a) => a.id !== id);
+          toast(`已删除白噪音「${item.name}」`);
+          renderWorkspace();
+        },
+      });
+    };
+  });
+}
+
+function openAmbientDrawer(existing) {
+  const isEdit = Boolean(existing);
+  const maxSort = state.ambientSounds.reduce((m, a) => Math.max(m, Number(a.sort_order) || 0), 0);
+  const draft = {
+    id: existing?.id || slugId('amb'),
+    name: existing?.name || '',
+    subtitle: existing?.subtitle || '',
+    category: existing?.category === 'baby' ? 'baby' : 'nature',
+    audio_url: existing?.audio_url || '',
+    cover_url: existing?.cover_url || '',
+    default_volume: existing?.default_volume != null ? Number(existing.default_volume) : 0.6,
+    music_duck_ratio: existing?.music_duck_ratio != null ? Number(existing.music_duck_ratio) : 0.38,
+    sort_order: existing?.sort_order ?? maxSort + 10,
+    is_active: existing ? existing.is_active !== false : true,
+  };
+
+  openDrawer(
+    isEdit ? `编辑白噪音 · ${existing.name}` : '新增白噪音',
+    `
+      <div class="form-section">
+        <div class="form-section-title">基础信息</div>
+        <div class="form-grid-2">
+          <div class="form-row">
+            <label>名称 <span class="muted">必填</span></label>
+            <input type="text" id="a-name" value="${esc(draft.name)}" placeholder="例如：胎内声 / 风扇声" />
+          </div>
+          <div class="form-row">
+            <label>标识 ID ${isEdit ? '<span class="muted">只读</span>' : '<span class="muted">英文唯一键</span>'}</label>
+            <input type="text" id="a-id" value="${esc(draft.id)}" ${isEdit ? 'readonly style="background:var(--surface-muted);color:var(--ink-3)"' : ''} />
+          </div>
+        </div>
+        <div class="form-row">
+          <label>副标题 / 听感说明</label>
+          <input type="text" id="a-sub" value="${esc(draft.subtitle)}" placeholder="例如：温柔包裹 · 模拟胎内安全感" />
+        </div>
+        <div class="form-grid-2">
+          <div class="form-row">
+            <label>分类</label>
+            <select id="a-cat">
+              <option value="baby" ${draft.category === 'baby' ? 'selected' : ''}>哄睡专用 (baby)</option>
+              <option value="nature" ${draft.category === 'nature' ? 'selected' : ''}>自然声景 (nature)</option>
+            </select>
+          </div>
+          <div class="form-row">
+            <label>排序权重 <span class="muted">越小越靠前</span></label>
+            <input type="number" id="a-sort" value="${draft.sort_order}" />
+          </div>
+        </div>
+        <div class="toggle-bar">
+          <div class="toggle-card">
+            <span>线上启用（对 App 与小程序可见）</span>
+            <button type="button" class="switch ${draft.is_active ? 'on' : ''}" id="a-sw-active" aria-label="启用开关"></button>
+          </div>
+        </div>
+      </div>
+
+      <div class="form-section">
+        <div class="form-section-title">混音比例配置</div>
+        <div class="form-grid-2">
+          <div class="range-field">
+            <label style="display:flex;justify-content:space-between;font-size:12px;color:var(--ink-2)">
+              <span>默认播放音量</span>
+              <b class="num" id="a-vol-label">${fmtPct(draft.default_volume)}</b>
+            </label>
+            <input type="range" id="a-vol" min="0" max="100" step="1" value="${Math.round(draft.default_volume * 100)}" />
+          </div>
+          <div class="range-field">
+            <label style="display:flex;justify-content:space-between;font-size:12px;color:var(--ink-2)">
+              <span>叠加时主音乐压低比例</span>
+              <b class="num" id="a-duck-label">${fmtPct(draft.music_duck_ratio)}</b>
+            </label>
+            <input type="range" id="a-duck" min="0" max="100" step="1" value="${Math.round(draft.music_duck_ratio * 100)}" />
+          </div>
+        </div>
+      </div>
+
+      <div class="form-section">
+        <div class="form-section-title">
+          <span>无缝循环音频（阿里云 OSS · ambient）</span>
+          <span class="pill">推荐 128kbps MP3</span>
+        </div>
+        <div class="dropzone" id="dz-amb-audio">
+          <input type="file" id="up-amb-audio" accept="audio/mpeg,audio/mp4,audio/x-m4a,audio/aac,audio/wav,.mp3,.m4a,.wav,.aac" />
+          <div class="dropzone-title">${ic('upload', 15)} 拖拽或点击上传 / 替换白噪音 MP3</div>
+          <div class="dropzone-sub">直传阿里云 OSS（ambient 目录）· 自动写入 banpai-media.zmokk.cn</div>
+        </div>
+        <div id="st-amb-audio"></div>
+        <div class="url-input-row">
+          <input type="text" id="a-audio-url" value="${esc(draft.audio_url)}" placeholder="https://banpai-media.zmokk.cn/ambient/..." />
+          <button type="button" class="btn sm ghost" id="clr-amb-audio">清空</button>
+        </div>
+        <div id="pv-amb-audio"></div>
+      </div>
+
+      <div class="form-section">
+        <div class="form-section-title">封面图（可选 · 阿里云 OSS · covers）</div>
+        <div class="dropzone" id="dz-amb-cover">
+          <input type="file" id="up-amb-cover" accept="image/jpeg,image/png,image/webp,image/avif" />
+          <div class="dropzone-title">${ic('upload', 15)} 拖拽或点击上传可选封面图</div>
+          <div class="dropzone-sub">JPG / PNG / WebP · 留空时客户端使用柔和渐变卡片</div>
+        </div>
+        <div id="st-amb-cover"></div>
+        <div class="url-input-row">
+          <input type="text" id="a-cover-url" value="${esc(draft.cover_url)}" placeholder="https://banpai-media.zmokk.cn/covers/...（可选）" />
+          <button type="button" class="btn sm ghost" id="clr-amb-cover">清空</button>
+        </div>
+        <div id="pv-amb-cover"></div>
+      </div>
+    `,
+    `
+      <button type="button" class="btn" id="dr-cancel">取消</button>
+      <button type="button" class="btn primary" id="dr-save">${isEdit ? '保存修改' : '创建白噪音'}</button>
+    `,
+  );
+
+  const refreshAudioPreview = () => {
+    const url = $('#a-audio-url').value.trim();
+    $('#pv-amb-audio').innerHTML = isRemoteUrl(url)
+      ? `<audio class="audio-preview" controls loop src="${esc(url)}"></audio>`
+      : '<div class="muted" style="font-size:12px">请上传 MP3 文件或填写有效的线上音频 URL</div>';
+  };
+
+  const refreshCoverPreview = () => {
+    const url = $('#a-cover-url').value.trim();
+    $('#pv-amb-cover').innerHTML = isRemoteUrl(url)
+      ? `<div class="media-preview-row"><img class="cover-preview-box" src="${esc(url)}" alt="封面预览" /><div class="muted" style="font-size:12px;word-break:break-all">${esc(url)}</div></div>`
+      : '<div class="muted" style="font-size:12px">未设置封面图（可选）</div>';
+  };
+
+  refreshAudioPreview();
+  refreshCoverPreview();
+
+  $('#a-audio-url').oninput = refreshAudioPreview;
+  $('#a-cover-url').oninput = refreshCoverPreview;
+  $('#clr-amb-audio').onclick = () => {
+    $('#a-audio-url').value = '';
+    refreshAudioPreview();
+  };
+  $('#clr-amb-cover').onclick = () => {
+    $('#a-cover-url').value = '';
+    refreshCoverPreview();
+  };
+
+  $('#a-vol').oninput = () => {
+    $('#a-vol-label').textContent = `${$('#a-vol').value}%`;
+  };
+  $('#a-duck').oninput = () => {
+    $('#a-duck-label').textContent = `${$('#a-duck').value}%`;
+  };
+
+  $('#a-sw-active').onclick = () => {
+    draft.is_active = !draft.is_active;
+    $('#a-sw-active').classList.toggle('on', draft.is_active);
+  };
+
+  wireDropzone('#dz-amb-audio', '#up-amb-audio', async (file) => {
+    const statusEl = $('#st-amb-audio');
+    if (file.size > MAX_UPLOAD_BYTES) {
+      statusEl.innerHTML = `<div class="upload-status err">音频体积 ${fmtBytes(file.size)} 超出 500MB 上限</div>`;
+      return;
+    }
+    const { controller, done } = beginSlotUpload('ambient-audio');
+    const onProgress = createProgressRenderer(statusEl, file.name, () => controller.cancel());
+    try {
+      const uploadRes = await uploadToOss({
+        folder: 'ambient',
+        file,
+        fallbackContentType: 'audio/mpeg',
+        onProgress,
+        controller,
+      });
+      $('#a-audio-url').value = uploadRes.publicUrl;
+      statusEl.innerHTML = '<div class="upload-status ok">白噪音音频已直传至阿里云 OSS，下方可直接循环试听</div>';
+      refreshAudioPreview();
+    } catch (err) {
+      statusEl.innerHTML = err?.isCancelled
+        ? '<div class="upload-status warn">已取消上传</div>'
+        : `<div class="upload-status err">上传失败：${esc(err.message)}</div>`;
+    } finally {
+      done();
+    }
+  });
+
+  wireDropzone('#dz-amb-cover', '#up-amb-cover', async (file) => {
+    const statusEl = $('#st-amb-cover');
+    if (file.size > MAX_UPLOAD_BYTES) {
+      statusEl.innerHTML = `<div class="upload-status err">封面体积 ${fmtBytes(file.size)} 超出 500MB 上限</div>`;
+      return;
+    }
+    const { controller, done } = beginSlotUpload('ambient-cover');
+    const onProgress = createProgressRenderer(statusEl, file.name, () => controller.cancel());
+    try {
+      const { publicUrl } = await uploadToOss({
+        folder: 'covers',
+        file,
+        fallbackContentType: 'image/jpeg',
+        onProgress,
+        controller,
+      });
+      $('#a-cover-url').value = publicUrl;
+      statusEl.innerHTML = '<div class="upload-status ok">封面已直传至阿里云 OSS</div>';
+      refreshCoverPreview();
+    } catch (err) {
+      statusEl.innerHTML = err?.isCancelled
+        ? '<div class="upload-status warn">已取消上传</div>'
+        : `<div class="upload-status err">上传失败：${esc(err.message)}</div>`;
+    } finally {
+      done();
+    }
+  });
+
+  $('#dr-cancel').onclick = closeDrawer;
+  $('#dr-save').onclick = async () => {
+    if (hasActiveDrawerUploads()) {
+      toast('仍有媒体正在上传中，请等待完成或先取消');
+      return;
+    }
+    const id = $('#a-id').value.trim();
+    const name = $('#a-name').value.trim();
+    const audioUrl = $('#a-audio-url').value.trim();
+    if (!id) {
+      toast('请填写白噪音标识 ID');
+      return;
+    }
+    if (!name) {
+      toast('请填写白噪音名称');
+      return;
+    }
+    if (!isRemoteUrl(audioUrl)) {
+      toast('请上传音频文件或填写有效的 https:// 音频 URL');
+      return;
+    }
+    const payload = {
+      id,
+      name,
+      subtitle: $('#a-sub').value.trim(),
+      category: $('#a-cat').value === 'baby' ? 'baby' : 'nature',
+      audio_url: audioUrl,
+      cover_url: $('#a-cover-url').value.trim() || null,
+      default_volume: Number((Number($('#a-vol').value) / 100).toFixed(2)),
+      music_duck_ratio: Number((Number($('#a-duck').value) / 100).toFixed(2)),
+      sort_order: Math.round(Number($('#a-sort').value) || 0),
+      is_active: draft.is_active,
+    };
+
+    const saveBtn = $('#dr-save');
+    saveBtn.disabled = true;
+    saveBtn.textContent = '保存中…';
+    const { data, error } = isEdit
+      ? await supabase.from('ambient_sounds').update(payload).eq('id', existing.id).select().single()
+      : await supabase.from('ambient_sounds').insert(payload).select().single();
+
+    if (error) {
+      toast(`保存失败：${error.message}`);
+      saveBtn.disabled = false;
+      saveBtn.textContent = isEdit ? '保存修改' : '创建白噪音';
+      return;
+    }
+
+    if (isEdit) {
+      state.ambientSounds = state.ambientSounds.map((a) => (a.id === data.id ? data : a));
+    } else {
+      state.ambientSounds = [...state.ambientSounds, data];
+    }
+    closeDrawer();
+    toast(isEdit ? `白噪音「${data.name}」已更新` : `白噪音「${data.name}」已创建`);
+    renderWorkspace();
+  };
+}
+
+/* ---------------- 页面：推荐组合（public.recommended_combos） ---------------- */
+function renderCombosView(el) {
+  const list = [...state.recommendedCombos].sort(
+    (a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0) || String(a.id).localeCompare(String(b.id)),
+  );
+  const activeCount = list.filter((c) => c.is_active).length;
+
+  el.innerHTML = `
+    <div class="toolbar">
+      <span class="muted" style="font-size:12.5px">共 <b>${list.length}</b> 组首页推荐组合 · 当前启用 <b>${activeCount}</b> 组（按排序权重展示）</span>
+      <div class="grow"></div>
+      <button type="button" class="btn primary sm" id="btn-new-combo">${ic('plus', 14)} 新增推荐组合</button>
+    </div>
+
+    <div class="card">
+      <div class="card-b table-wrap">
+        ${
+          list.length
+            ? `
+          <table>
+            <thead>
+              <tr>
+                <th>组合名称</th>
+                <th>场景标签</th>
+                <th>双声道配方 & 音量比例</th>
+                <th>排序</th>
+                <th>启用</th>
+                <th class="r">操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${list
+                .map((c, idx) => {
+                  const primaryLabel =
+                    c.primary_kind === 'track'
+                      ? `曲目 · ${trackTitleById(c.primary_track_id)}`
+                      : `白噪音 · ${ambientNameById(c.primary_ambient_id)}`;
+                  const secondaryLabel = `白噪音 · ${ambientNameById(c.secondary_ambient_id)}`;
+                  return `
+                    <tr>
+                      <td>
+                        <div class="cell-media">
+                          ${renderThumb(c.cover_url, c.title, '#EAE6DF')}
+                          <div>
+                            <b>${esc(c.title)}</b>
+                            <small>${esc(c.subtitle || '—')} · <code>${esc(c.id)}</code></small>
+                          </div>
+                        </div>
+                      </td>
+                      <td>
+                        ${c.tag ? `<span class="pill coral">${esc(c.tag)}</span>` : '<span class="muted">—</span>'}
+                      </td>
+                      <td>
+                        <div class="vol-meter-stack">
+                          <div class="vol-meter-row">
+                            <div class="vol-meter-head">
+                              <span>主：${esc(primaryLabel)}</span>
+                              <b class="num">${fmtPct(c.primary_volume)}</b>
+                            </div>
+                            <div class="vol-meter-track">
+                              <div class="vol-meter-fill" style="width:${fmtPct(c.primary_volume)}"></div>
+                            </div>
+                          </div>
+                          <div class="vol-meter-row">
+                            <div class="vol-meter-head">
+                              <span>辅：${esc(secondaryLabel)}</span>
+                              <b class="num">${fmtPct(c.secondary_volume)}</b>
+                            </div>
+                            <div class="vol-meter-track">
+                              <div class="vol-meter-fill secondary" style="width:${fmtPct(c.secondary_volume)}"></div>
+                            </div>
+                          </div>
+                        </div>
+                      </td>
+                      <td>
+                        <div style="display:inline-flex;align-items:center;gap:4px">
+                          <span class="num" style="min-width:24px">${c.sort_order ?? 0}</span>
+                          <button type="button" class="btn ghost sm" data-combo-move="${esc(c.id)}" data-dir="-1" ${idx === 0 ? 'disabled' : ''} title="上移">${ic('up', 13)}</button>
+                          <button type="button" class="btn ghost sm" data-combo-move="${esc(c.id)}" data-dir="1" ${idx === list.length - 1 ? 'disabled' : ''} title="下移">${ic('down', 13)}</button>
+                        </div>
+                      </td>
+                      <td>
+                        <button type="button" class="switch ${c.is_active ? 'on' : ''}" data-combo-toggle="${esc(c.id)}" aria-label="切换启用状态"></button>
+                      </td>
+                      <td class="r">
+                        <div style="display:inline-flex;gap:6px;align-items:center">
+                          <button type="button" class="btn ghost sm" data-edit-combo="${esc(c.id)}">${ic('edit', 14)} 编辑</button>
+                          <button type="button" class="btn ghost sm bad" data-del-combo="${esc(c.id)}">${ic('trash', 14)}</button>
+                        </div>
+                      </td>
+                    </tr>
+                  `;
+                })
+                .join('')}
+            </tbody>
+          </table>
+        `
+            : '<div class="empty"><b>暂无推荐组合</b>点击右上角「新增推荐组合」配置双声道固定搭配</div>'
+        }
+      </div>
+    </div>
+  `;
+
+  $('#btn-new-combo', el).onclick = () => openComboDrawer(null);
+
+  $$('[data-combo-toggle]', el).forEach((sw) => {
+    sw.onclick = async () => {
+      const id = sw.dataset.comboToggle;
+      const item = state.recommendedCombos.find((c) => c.id === id);
+      if (!item) return;
+      const next = !item.is_active;
+      sw.disabled = true;
+      const { error } = await supabase.from('recommended_combos').update({ is_active: next }).eq('id', id);
+      sw.disabled = false;
+      if (error) {
+        toast(`更新状态失败：${error.message}`);
+        return;
+      }
+      item.is_active = next;
+      toast(`推荐组合「${item.title}」已${next ? '启用' : '停用'}`);
+      renderWorkspace();
+    };
+  });
+
+  $$('[data-combo-move]', el).forEach((btn) => {
+    btn.onclick = async () => {
+      const id = btn.dataset.comboMove;
+      const dir = Number(btn.dataset.dir);
+      const curIdx = list.findIndex((c) => c.id === id);
+      const targetIdx = curIdx + dir;
+      if (curIdx < 0 || targetIdx < 0 || targetIdx >= list.length) return;
+      const a = list[curIdx];
+      const b = list[targetIdx];
+      let aSort = Number(a.sort_order) || 0;
+      let bSort = Number(b.sort_order) || 0;
+      if (aSort === bSort) {
+        bSort = aSort + (dir > 0 ? 10 : -10);
+      }
+      btn.disabled = true;
+      const [r1, r2] = await Promise.all([
+        supabase.from('recommended_combos').update({ sort_order: bSort }).eq('id', a.id),
+        supabase.from('recommended_combos').update({ sort_order: aSort }).eq('id', b.id),
+      ]);
+      if (r1.error || r2.error) {
+        toast(`排序更新失败：${(r1.error || r2.error).message}`);
+        btn.disabled = false;
+        return;
+      }
+      a.sort_order = bSort;
+      b.sort_order = aSort;
+      toast('推荐组合顺序已更新');
+      renderCombosView(el);
+    };
+  });
+
+  $$('[data-edit-combo]', el).forEach((btn) => {
+    btn.onclick = () => {
+      const item = state.recommendedCombos.find((c) => c.id === btn.dataset.editCombo);
+      if (item) openComboDrawer(item);
+    };
+  });
+
+  $$('[data-del-combo]', el).forEach((btn) => {
+    btn.onclick = () => {
+      const id = btn.dataset.delCombo;
+      const item = state.recommendedCombos.find((c) => c.id === id);
+      if (!item) return;
+      openConfirm({
+        title: `删除推荐组合「${item.title}」？`,
+        message: '删除后首页将不再展示该固定哄睡组合。',
+        onConfirm: async () => {
+          const { error } = await supabase.from('recommended_combos').delete().eq('id', id);
+          if (error) throw error;
+          state.recommendedCombos = state.recommendedCombos.filter((c) => c.id !== id);
+          toast(`已删除推荐组合「${item.title}」`);
+          renderWorkspace();
+        },
+      });
+    };
+  });
+}
+
+function openComboDrawer(existing) {
+  const isEdit = Boolean(existing);
+  const maxSort = state.recommendedCombos.reduce((m, c) => Math.max(m, Number(c.sort_order) || 0), 0);
+  const sortedAmbients = [...state.ambientSounds].sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0));
+  const sortedTracks = [...state.tracks].sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0));
+
+  const draft = {
+    id: existing?.id || slugId('combo'),
+    title: existing?.title || '',
+    subtitle: existing?.subtitle || '',
+    tag: existing?.tag || '',
+    cover_url: existing?.cover_url || '',
+    primary_kind: existing?.primary_kind === 'track' ? 'track' : 'ambient',
+    primary_track_id: existing?.primary_track_id || sortedTracks[0]?.id || '',
+    primary_ambient_id: existing?.primary_ambient_id || sortedAmbients[0]?.id || '',
+    primary_volume: existing?.primary_volume != null ? Number(existing.primary_volume) : 0.65,
+    secondary_ambient_id:
+      existing?.secondary_ambient_id || sortedAmbients[1]?.id || sortedAmbients[0]?.id || '',
+    secondary_volume: existing?.secondary_volume != null ? Number(existing.secondary_volume) : 0.55,
+    sort_order: existing?.sort_order ?? maxSort + 10,
+    is_active: existing ? existing.is_active !== false : true,
+  };
+
+  openDrawer(
+    isEdit ? `编辑推荐组合 · ${existing.title}` : '新增推荐组合',
+    `
+      <div class="form-section">
+        <div class="form-section-title">基础信息</div>
+        <div class="form-grid-2">
+          <div class="form-row">
+            <label>组合名称 <span class="muted">必填</span></label>
+            <input type="text" id="c-title" value="${esc(draft.title)}" placeholder="例如：雨声小憩 / 林间手碟" />
+          </div>
+          <div class="form-row">
+            <label>组合 ID ${isEdit ? '<span class="muted">只读</span>' : '<span class="muted">英文唯一键</span>'}</label>
+            <input type="text" id="c-id" value="${esc(draft.id)}" ${isEdit ? 'readonly style="background:var(--surface-muted);color:var(--ink-3)"' : ''} />
+          </div>
+        </div>
+        <div class="form-grid-2">
+          <div class="form-row">
+            <label>副标题（声源摘要）</label>
+            <input type="text" id="c-sub" value="${esc(draft.subtitle)}" placeholder="例如：细雨 · 风扇声" />
+          </div>
+          <div class="form-row">
+            <label>场景标签</label>
+            <input type="text" id="c-tag" value="${esc(draft.tag)}" placeholder="例如：午睡哄睡 / 夜深安眠" />
+          </div>
+        </div>
+        <div class="form-grid-2">
+          <div class="form-row">
+            <label>排序权重 <span class="muted">越小越靠前</span></label>
+            <input type="number" id="c-sort" value="${draft.sort_order}" />
+          </div>
+          <div class="toggle-card" style="align-self:end;min-height:38px">
+            <span>线上启用</span>
+            <button type="button" class="switch ${draft.is_active ? 'on' : ''}" id="c-sw-active" aria-label="启用开关"></button>
+          </div>
+        </div>
+      </div>
+
+      <div class="form-section">
+        <div class="form-section-title">双声道配方设置</div>
+        <div class="form-row">
+          <label>主声道类型</label>
+          <div class="seg" id="c-kind-seg">
+            <button type="button" class="${draft.primary_kind === 'ambient' ? 'on' : ''}" data-ckind="ambient">白噪音（双白噪音叠放）</button>
+            <button type="button" class="${draft.primary_kind === 'track' ? 'on' : ''}" data-ckind="track">疗愈曲目（曲目 + 白噪音）</button>
+          </div>
+        </div>
+
+        <div class="form-row" id="c-primary-track-row" style="${draft.primary_kind === 'track' ? '' : 'display:none'}">
+          <label>主声道曲目</label>
+          <select id="c-primary-track">
+            ${sortedTracks
+              .map(
+                (t) =>
+                  `<option value="${esc(t.id)}" ${draft.primary_track_id === t.id ? 'selected' : ''}>${esc(t.title)} (${esc(t.id)} · ${esc(t.instrument || t.artist || '曲目')})</option>`,
+              )
+              .join('')}
+          </select>
+        </div>
+
+        <div class="form-row" id="c-primary-ambient-row" style="${draft.primary_kind === 'ambient' ? '' : 'display:none'}">
+          <label>主声道白噪音</label>
+          <select id="c-primary-ambient">
+            ${sortedAmbients
+              .map(
+                (a) =>
+                  `<option value="${esc(a.id)}" ${draft.primary_ambient_id === a.id ? 'selected' : ''}>${esc(a.name)} (${esc(a.id)} · ${esc(ambientCategoryLabel(a.category))})</option>`,
+              )
+              .join('')}
+          </select>
+        </div>
+
+        <div class="range-field">
+          <label style="display:flex;justify-content:space-between;font-size:12px;color:var(--ink-2)">
+            <span>主声道音量</span>
+            <b class="num" id="c-pvol-label">${fmtPct(draft.primary_volume)}</b>
+          </label>
+          <input type="range" id="c-pvol" min="0" max="100" step="1" value="${Math.round(draft.primary_volume * 100)}" />
+        </div>
+
+        <div class="form-row" style="margin-top:4px">
+          <label>辅声道白噪音 <span class="muted">必填</span></label>
+          <select id="c-secondary-ambient">
+            ${sortedAmbients
+              .map(
+                (a) =>
+                  `<option value="${esc(a.id)}" ${draft.secondary_ambient_id === a.id ? 'selected' : ''}>${esc(a.name)} (${esc(a.id)} · ${esc(ambientCategoryLabel(a.category))})</option>`,
+              )
+              .join('')}
+          </select>
+        </div>
+
+        <div class="range-field">
+          <label style="display:flex;justify-content:space-between;font-size:12px;color:var(--ink-2)">
+            <span>辅声道音量</span>
+            <b class="num" id="c-svol-label">${fmtPct(draft.secondary_volume)}</b>
+          </label>
+          <input type="range" id="c-svol" min="0" max="100" step="1" value="${Math.round(draft.secondary_volume * 100)}" />
+        </div>
+
+        <div class="combo-preview-card" id="c-mix-preview"></div>
+      </div>
+
+      <div class="form-section">
+        <div class="form-section-title">封面图（阿里云 OSS · covers）</div>
+        <div class="dropzone" id="dz-combo-cover">
+          <input type="file" id="up-combo-cover" accept="image/jpeg,image/png,image/webp,image/avif" />
+          <div class="dropzone-title">${ic('upload', 15)} 拖拽或点击上传组合封面图</div>
+          <div class="dropzone-sub">JPG / PNG / WebP · 直传阿里云 OSS（covers 目录）</div>
+        </div>
+        <div id="st-combo-cover"></div>
+        <div class="url-input-row">
+          <input type="text" id="c-cover-url" value="${esc(draft.cover_url)}" placeholder="https://banpai-media.zmokk.cn/covers/..." />
+          <button type="button" class="btn sm ghost" id="clr-combo-cover">清空</button>
+        </div>
+        <div id="pv-combo-cover"></div>
+      </div>
+    `,
+    `
+      <button type="button" class="btn" id="dr-cancel">取消</button>
+      <button type="button" class="btn primary" id="dr-save">${isEdit ? '保存修改' : '创建组合'}</button>
+    `,
+  );
+
+  const refreshMixPreview = () => {
+    const pVol = Number($('#c-pvol').value);
+    const sVol = Number($('#c-svol').value);
+    $('#c-pvol-label').textContent = `${pVol}%`;
+    $('#c-svol-label').textContent = `${sVol}%`;
+    const pName =
+      draft.primary_kind === 'track'
+        ? `曲目 · ${trackTitleById($('#c-primary-track').value)}`
+        : `白噪音 · ${ambientNameById($('#c-primary-ambient').value)}`;
+    const sName = `白噪音 · ${ambientNameById($('#c-secondary-ambient').value)}`;
+    $('#c-mix-preview').innerHTML = `
+      <div style="font-size:11.5px;color:var(--ink-3);font-weight:500">双声道实时比例预览</div>
+      <div class="vol-meter-row">
+        <div class="vol-meter-head"><span>主声道：${esc(pName)}</span><b class="num">${pVol}%</b></div>
+        <div class="vol-meter-track"><div class="vol-meter-fill" style="width:${pVol}%"></div></div>
+      </div>
+      <div class="vol-meter-row">
+        <div class="vol-meter-head"><span>辅声道：${esc(sName)}</span><b class="num">${sVol}%</b></div>
+        <div class="vol-meter-track"><div class="vol-meter-fill secondary" style="width:${sVol}%"></div></div>
+      </div>
+    `;
+  };
+
+  const refreshCoverPreview = () => {
+    const url = $('#c-cover-url').value.trim();
+    $('#pv-combo-cover').innerHTML = isRemoteUrl(url)
+      ? `<div class="media-preview-row"><img class="cover-preview-box" src="${esc(url)}" alt="组合封面" /><div class="muted" style="font-size:12px;word-break:break-all">${esc(url)}</div></div>`
+      : '<div class="muted" style="font-size:12px">建议配置一张柔和的 OSS 封面图</div>';
+  };
+
+  refreshMixPreview();
+  refreshCoverPreview();
+
+  $$('[data-ckind]', $('#c-kind-seg')).forEach((btn) => {
+    btn.onclick = () => {
+      draft.primary_kind = btn.dataset.ckind;
+      $$('[data-ckind]', $('#c-kind-seg')).forEach((b) => b.classList.toggle('on', b.dataset.ckind === draft.primary_kind));
+      $('#c-primary-track-row').style.display = draft.primary_kind === 'track' ? '' : 'none';
+      $('#c-primary-ambient-row').style.display = draft.primary_kind === 'ambient' ? '' : 'none';
+      refreshMixPreview();
+    };
+  });
+
+  $('#c-primary-track').onchange = refreshMixPreview;
+  $('#c-primary-ambient').onchange = refreshMixPreview;
+  $('#c-secondary-ambient').onchange = refreshMixPreview;
+  $('#c-pvol').oninput = refreshMixPreview;
+  $('#c-svol').oninput = refreshMixPreview;
+  $('#c-cover-url').oninput = refreshCoverPreview;
+  $('#clr-combo-cover').onclick = () => {
+    $('#c-cover-url').value = '';
+    refreshCoverPreview();
+  };
+
+  $('#c-sw-active').onclick = () => {
+    draft.is_active = !draft.is_active;
+    $('#c-sw-active').classList.toggle('on', draft.is_active);
+  };
+
+  wireDropzone('#dz-combo-cover', '#up-combo-cover', async (file) => {
+    const statusEl = $('#st-combo-cover');
+    if (file.size > MAX_UPLOAD_BYTES) {
+      statusEl.innerHTML = `<div class="upload-status err">封面体积 ${fmtBytes(file.size)} 超出 500MB 上限</div>`;
+      return;
+    }
+    const { controller, done } = beginSlotUpload('combo-cover');
+    const onProgress = createProgressRenderer(statusEl, file.name, () => controller.cancel());
+    try {
+      const { publicUrl } = await uploadToOss({
+        folder: 'covers',
+        file,
+        fallbackContentType: 'image/jpeg',
+        onProgress,
+        controller,
+      });
+      $('#c-cover-url').value = publicUrl;
+      statusEl.innerHTML = '<div class="upload-status ok">封面已直传至阿里云 OSS</div>';
+      refreshCoverPreview();
+    } catch (err) {
+      statusEl.innerHTML = err?.isCancelled
+        ? '<div class="upload-status warn">已取消上传</div>'
+        : `<div class="upload-status err">上传失败：${esc(err.message)}</div>`;
+    } finally {
+      done();
+    }
+  });
+
+  $('#dr-cancel').onclick = closeDrawer;
+  $('#dr-save').onclick = async () => {
+    if (hasActiveDrawerUploads()) {
+      toast('封面正在上传中，请稍候或先取消');
+      return;
+    }
+    const id = $('#c-id').value.trim();
+    const title = $('#c-title').value.trim();
+    const secondaryId = $('#c-secondary-ambient').value.trim();
+    const primaryTrackId = draft.primary_kind === 'track' ? $('#c-primary-track').value.trim() : null;
+    const primaryAmbientId = draft.primary_kind === 'ambient' ? $('#c-primary-ambient').value.trim() : null;
+
+    if (!id) {
+      toast('请填写组合 ID');
+      return;
+    }
+    if (!title) {
+      toast('请填写组合名称');
+      return;
+    }
+    if (draft.primary_kind === 'track' && !primaryTrackId) {
+      toast('请选择主声道曲目');
+      return;
+    }
+    if (draft.primary_kind === 'ambient' && !primaryAmbientId) {
+      toast('请选择主声道白噪音');
+      return;
+    }
+    if (!secondaryId) {
+      toast('请选择辅声道白噪音');
+      return;
+    }
+
+    const payload = {
+      id,
+      title,
+      subtitle: $('#c-sub').value.trim(),
+      tag: $('#c-tag').value.trim(),
+      cover_url: $('#c-cover-url').value.trim() || null,
+      primary_kind: draft.primary_kind,
+      primary_track_id: primaryTrackId,
+      primary_ambient_id: primaryAmbientId,
+      primary_volume: Number((Number($('#c-pvol').value) / 100).toFixed(2)),
+      secondary_ambient_id: secondaryId,
+      secondary_volume: Number((Number($('#c-svol').value) / 100).toFixed(2)),
+      sort_order: Math.round(Number($('#c-sort').value) || 0),
+      is_active: draft.is_active,
+    };
+
+    const saveBtn = $('#dr-save');
+    saveBtn.disabled = true;
+    saveBtn.textContent = '保存中…';
+    const { data, error } = isEdit
+      ? await supabase.from('recommended_combos').update(payload).eq('id', existing.id).select().single()
+      : await supabase.from('recommended_combos').insert(payload).select().single();
+
+    if (error) {
+      toast(`保存失败：${error.message}`);
+      saveBtn.disabled = false;
+      saveBtn.textContent = isEdit ? '保存修改' : '创建组合';
+      return;
+    }
+
+    if (isEdit) {
+      state.recommendedCombos = state.recommendedCombos.map((c) => (c.id === data.id ? data : c));
+    } else {
+      state.recommendedCombos = [...state.recommendedCombos, data];
+    }
+    closeDrawer();
+    toast(isEdit ? `推荐组合「${data.title}」已更新` : `推荐组合「${data.title}」已创建`);
+    renderWorkspace();
+  };
 }
 
 function renderDiaryView(el) {
@@ -3872,7 +4840,7 @@ function renderDiaryView(el) {
   const tabBar = `
     <div class="toolbar" style="margin-bottom:14px">
       <div class="seg">
-        <button type="button" class="${state.diaryTab === 'posts' ? 'on' : ''}" data-dtab="posts">声音日记审核 (${state.diaries.length})</button>
+        <button type="button" class="${state.diaryTab === 'posts' ? 'on' : ''}" data-dtab="posts">半拍小窝审核 (${state.diaries.length})</button>
         <button type="button" class="${state.diaryTab === 'reports' ? 'on' : ''}" data-dtab="reports">用户举报 (${pendingReports > 0 ? `待处理 ${pendingReports}` : state.reports.length})</button>
       </div>
     </div>
@@ -3903,7 +4871,7 @@ function renderDiaryView(el) {
                         ${r.details ? `<p class="report-details">补充说明：${esc(r.details)}</p>` : ''}
                         ${
                           relatedPost
-                            ? `<p class="report-details" style="color:var(--ink-3)">对应日记（${esc(relatedPost.author_name)}）：${esc(relatedPost.content.slice(0, 120))}</p>`
+                            ? `<p class="report-details" style="color:var(--ink-3)">对应动态（${esc(relatedPost.author_name)}）：${esc(relatedPost.content.slice(0, 120))}</p>`
                             : ''
                         }
                       </div>
@@ -3920,7 +4888,7 @@ function renderDiaryView(el) {
                         }
                         ${
                           relatedPost && relatedPost.moderation_status !== 'rejected'
-                            ? `<button type="button" class="btn sm bad" data-rep-reject-post="${esc(relatedPost.id)}" data-rep-src="${esc(r.id)}">下架该日记</button>`
+                            ? `<button type="button" class="btn sm bad" data-rep-reject-post="${esc(relatedPost.id)}" data-rep-src="${esc(r.id)}">下架该动态</button>`
                             : ''
                         }
                       </div>
@@ -3928,7 +4896,7 @@ function renderDiaryView(el) {
                   `;
                 })
                 .join('')
-            : '<div class="empty"><b>暂无用户举报记录</b>来自 App 声音日记的举报将实时汇总在此，便于 24 小时内响应处置</div>'
+            : '<div class="empty"><b>暂无用户举报记录</b>来自 App 半拍小窝的举报将实时汇总在此，便于 24 小时内响应处置</div>'
         }
       </div>
     `;
@@ -3976,7 +4944,7 @@ function renderDiaryView(el) {
         if (post) post.moderation_status = 'rejected';
         const rep = state.reports.find((r) => r.id === repId);
         if (rep) rep.status = 'reviewed';
-        toast('已下架违规日记并将举报标记为已处理');
+        toast('已下架违规动态并将举报标记为已处理');
         renderWorkspace();
       };
     });
@@ -4001,6 +4969,8 @@ function renderDiaryView(el) {
           ? list
               .map((d) => {
                 const track = state.tracks.find((t) => t.id === d.track_id);
+                const isPrivate = d.is_public === false || d.visibility === 'private';
+                const remoteImgs = Array.isArray(d.images) ? d.images.filter((u) => isRemoteUrl(u)) : [];
                 const statusClass =
                   d.moderation_status === 'approved'
                     ? 'good'
@@ -4017,16 +4987,24 @@ function renderDiaryView(el) {
                     <div>
                       <div class="diary-meta">
                         <b style="color:var(--ink);font-size:13.5px">${esc(d.author_name)}</b>
-                        <span class="pill sky">${esc(d.mood)}</span>
+                        <span class="pill ${isPrivate ? 'dark' : 'good'}">${isPrivate ? '私密' : '公开'}</span>
                         <span class="pill ${statusClass}">${esc(diaryStatusLabel(d.moderation_status))}</span>
-                        <span>${d.visibility === 'private' ? '私密' : '公开'}</span>
+                        ${d.topic_tag ? `<span class="pill coral">${esc(d.topic_tag)}</span>` : ''}
+                        ${d.baby_age_label ? `<span class="pill">宝宝 ${esc(d.baby_age_label)}</span>` : ''}
+                        ${d.mood ? `<span class="pill sky">${esc(d.mood)}</span>` : ''}
                         <span>${fmtDateTime(d.created_at)}</span>
                       </div>
                       <p class="diary-text">${esc(d.content)}</p>
+                      ${
+                        remoteImgs.length
+                          ? `<div class="diary-img-strip">${remoteImgs.map((u) => `<img src="${esc(u)}" alt="动态配图" loading="lazy" />`).join('')}</div>`
+                          : ''
+                      }
                       <div class="diary-meta">
                         ${track ? `<span class="pill">关联曲目：${esc(track.title)}</span>` : ''}
                         <span>赞 ${d.likes_count ?? 0}</span>
                         <span>评论 ${d.comments_count ?? 0}</span>
+                        <span>收藏 ${d.bookmarks_count ?? 0}</span>
                       </div>
                     </div>
                     <div class="diary-acts">
@@ -4051,7 +5029,7 @@ function renderDiaryView(el) {
                 `;
               })
               .join('')
-          : '<div class="empty"><b>当前筛选下暂无声音日记</b></div>'
+          : '<div class="empty"><b>当前筛选下暂无半拍小窝动态</b></div>'
       }
     </div>
   `;
@@ -4095,13 +5073,13 @@ function renderDiaryView(el) {
     btn.onclick = () => {
       const id = btn.dataset.delDiary;
       openConfirm({
-        title: '永久删除这条声音日记？',
-        message: '删除后不可恢复，其下属评论和点赞也将一并移除。',
+        title: '永久删除这条半拍小窝动态？',
+        message: '删除后不可恢复，其下属评论、点赞和收藏也将一并移除。',
         onConfirm: async () => {
           const { error } = await supabase.from('diary_posts').delete().eq('id', id);
           if (error) throw error;
           state.diaries = state.diaries.filter((d) => d.id !== id);
-          toast('声音日记已删除');
+          toast('半拍小窝动态已删除');
           renderWorkspace();
         },
       });
