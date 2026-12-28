@@ -2191,6 +2191,136 @@ th.r {
 }
 
 /* ---------- 白噪音库 & 推荐组合 ---------- */
+.ducking-card {
+  margin-bottom: 16px;
+}
+
+.ducking-card-head {
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.ducking-card-head .sub b {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.ducking-card-body {
+  padding-top: 14px;
+}
+
+.ducking-controls {
+  display: flex;
+  align-items: flex-end;
+  gap: 20px;
+  flex-wrap: wrap;
+}
+
+.ducking-slider-wrap {
+  flex: 1 1 320px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ducking-scale {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11.5px;
+  color: var(--ink-3);
+}
+
+.ducking-range {
+  width: 100%;
+  accent-color: var(--coral);
+  cursor: pointer;
+}
+
+.ducking-meter {
+  display: flex;
+  width: 100%;
+  height: 6px;
+  border-radius: 99px;
+  overflow: hidden;
+  background: var(--surface-muted);
+}
+
+.ducking-meter-keep {
+  height: 100%;
+  background: var(--charcoal);
+  transition: width 140ms ease;
+}
+
+.ducking-meter-cut {
+  height: 100%;
+  background: var(--coral);
+  transition: width 140ms ease;
+}
+
+.ducking-meter-legend {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11.5px;
+  color: var(--ink-2);
+}
+
+.ducking-meter-legend b {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.ducking-input-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ducking-input-group label {
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+.ducking-num-box {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 12px;
+  height: 38px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--surface);
+}
+
+.ducking-num-box input[type="number"] {
+  width: 56px;
+  border: none;
+  background: transparent;
+  padding: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ink);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  outline: none;
+}
+
+.ducking-num-box span {
+  font-size: 13px;
+  color: var(--ink-2);
+}
+
+.ducking-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+}
+
+.ducking-updated {
+  font-size: 11.5px;
+}
+
 .ambient-inline-audio {
   width: 210px;
   max-width: 100%;

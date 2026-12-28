@@ -9,6 +9,17 @@ const MULTIPART_CONCURRENCY = 3;
 const MULTIPART_MAX_ATTEMPTS = 3;
 const OSS_ALLOWED_FOLDERS = new Set(['tracks', 'covers', 'videos', 'playlists', 'onboarding', 'ambient']);
 const PRESET_TAGS = ['治愈', '放松', '助眠', '专注', '安静', '宁静'];
+const DEFAULT_AMBIENT_DUCKING_REDUCE_PERCENT = 55;
+
+function parseDuckingReducePercent(raw, fallback = DEFAULT_AMBIENT_DUCKING_REDUCE_PERCENT) {
+  const safeFallback = Math.max(0, Math.min(90, Math.round(fallback)));
+  if (raw === null || raw === undefined || raw === '') return safeFallback;
+  const value = raw && typeof raw === 'object' ? raw.reduce_percent : raw;
+  if (value === null || value === undefined || value === '' || typeof value === 'boolean') return safeFallback;
+  const num = Number(value);
+  if (!Number.isFinite(num)) return safeFallback;
+  return Math.max(0, Math.min(90, Math.round(num)));
+}
 
 const ICONS = {
   dash: '<rect x="3.5" y="3.5" width="7" height="8" rx="1.8"/><rect x="13.5" y="12.5" width="7" height="8" rx="1.8"/><rect x="3.5" y="14.5" width="7" height="6" rx="1.8"/><rect x="13.5" y="3.5" width="7" height="6" rx="1.8"/>',
@@ -170,6 +181,8 @@ const state = {
   reports: [],
   ambientSounds: [],
   recommendedCombos: [],
+  ambientDuckingReducePercent: DEFAULT_AMBIENT_DUCKING_REDUCE_PERCENT,
+  ambientDuckingUpdatedAt: null,
   userMetrics: null,
   userMetricsError: null,
   // Filters
@@ -282,6 +295,7 @@ async function fetchAllData(showToastOnDone = false) {
       reportsRes,
       ambientRes,
       combosRes,
+      duckingRes,
       metricsRes,
     ] = await Promise.all([
       supabase.from('tracks').select('*').order('sort_order', { ascending: true }).order('updated_at', { ascending: false }),
@@ -299,6 +313,7 @@ async function fetchAllData(showToastOnDone = false) {
       supabase.from('content_reports').select('*').order('created_at', { ascending: false }).limit(120),
       supabase.from('ambient_sounds').select('*').order('sort_order', { ascending: true }).order('id', { ascending: true }),
       supabase.from('recommended_combos').select('*').order('sort_order', { ascending: true }).order('id', { ascending: true }),
+      supabase.from('app_settings').select('key, value, updated_at').eq('key', 'ambient_ducking').maybeSingle(),
       supabase.rpc('get_admin_user_metrics', { p_days: 14 }),
     ]);
 
@@ -323,6 +338,10 @@ async function fetchAllData(showToastOnDone = false) {
       state.reports = reportsRes.error ? [] : reportsRes.data || [];
       state.ambientSounds = ambientRes.error ? [] : ambientRes.data || [];
       state.recommendedCombos = combosRes.error ? [] : combosRes.data || [];
+      if (!duckingRes.error && duckingRes.data) {
+        state.ambientDuckingReducePercent = parseDuckingReducePercent(duckingRes.data.value);
+        state.ambientDuckingUpdatedAt = duckingRes.data.updated_at || null;
+      }
       if (showToastOnDone) {
         toast(metricsRes.error ? '内容数据已刷新，用户统计暂不可用' : '已从 Supabase 同步最新线上数据');
       }
@@ -3918,11 +3937,78 @@ function fmtPct(v) {
 function renderAmbientView(el) {
   const babyCount = state.ambientSounds.filter((a) => a.category === 'baby').length;
   const natureCount = state.ambientSounds.filter((a) => a.category === 'nature').length;
+  const duckPct = parseDuckingReducePercent(state.ambientDuckingReducePercent);
+  const keepPct = 100 - duckPct;
   const list = state.ambientSounds
     .filter((a) => state.ambientCategory === 'all' || a.category === state.ambientCategory)
     .sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0) || String(a.id).localeCompare(String(b.id)));
 
   el.innerHTML = `
+    <div class="card ducking-card">
+      <div class="card-h ducking-card-head">
+        <div>
+          <h2>混音自动压低音乐音量</h2>
+          <div class="sub" id="ducking-preview-text">
+            白噪音开启时，歌曲音量自动降低 <b>${duckPct}%</b>（保留 <b>${keepPct}%</b> 音量），暂停白噪音后恢复原音量
+          </div>
+        </div>
+        <div class="grow"></div>
+        <span class="pill sky">全局生效 · App / 小程序实时读取</span>
+      </div>
+      <div class="card-b ducking-card-body">
+        <div class="ducking-controls">
+          <div class="ducking-slider-wrap">
+            <div class="ducking-scale">
+              <span>0%（不降低）</span>
+              <span>推荐 55%</span>
+              <span>90%（最大压低）</span>
+            </div>
+            <input
+              type="range"
+              id="ducking-range"
+              class="ducking-range"
+              min="0"
+              max="90"
+              step="1"
+              value="${duckPct}"
+              aria-label="同时播放时歌曲音量降低百分比"
+            />
+            <div class="ducking-meter" aria-hidden="true">
+              <div class="ducking-meter-keep" id="ducking-meter-keep" style="width:${keepPct}%"></div>
+              <div class="ducking-meter-cut" id="ducking-meter-cut" style="width:${duckPct}%"></div>
+            </div>
+            <div class="ducking-meter-legend">
+              <span>歌曲保留 <b class="num" id="ducking-keep-val">${keepPct}%</b></span>
+              <span>自动压低 <b class="num" id="ducking-cut-val">${duckPct}%</b></span>
+            </div>
+          </div>
+          <div class="ducking-input-group">
+            <label for="ducking-number">降低幅度</label>
+            <div class="ducking-num-box">
+              <input
+                type="number"
+                id="ducking-number"
+                min="0"
+                max="90"
+                step="1"
+                value="${duckPct}"
+                aria-label="降低百分比数值"
+              />
+              <span>%</span>
+            </div>
+          </div>
+          <div class="ducking-actions">
+            <button type="button" class="btn primary" id="btn-save-ducking">${ic('check', 14)} 保存混音设置</button>
+            ${
+              state.ambientDuckingUpdatedAt
+                ? `<div class="muted ducking-updated">最近保存：${esc(fmtDateTime(state.ambientDuckingUpdatedAt))}</div>`
+                : '<div class="muted ducking-updated">默认降低 55%</div>'
+            }
+          </div>
+        </div>
+      </div>
+    </div>
+
     <div class="toolbar">
       <div class="seg">
         <button type="button" class="${state.ambientCategory === 'all' ? 'on' : ''}" data-acat="all">全部 (${state.ambientSounds.length})</button>
@@ -4009,6 +4095,79 @@ function renderAmbientView(el) {
       </div>
     </div>
   `;
+
+  const duckRange = $('#ducking-range', el);
+  const duckNumber = $('#ducking-number', el);
+  const duckPreview = $('#ducking-preview-text', el);
+  const duckKeepBar = $('#ducking-meter-keep', el);
+  const duckCutBar = $('#ducking-meter-cut', el);
+  const duckKeepVal = $('#ducking-keep-val', el);
+  const duckCutVal = $('#ducking-cut-val', el);
+  const saveDuckBtn = $('#btn-save-ducking', el);
+
+  let pendingDuckPct = duckPct;
+  const syncDuckUi = (rawValue, syncNumberInput = true) => {
+    const pct = parseDuckingReducePercent(rawValue, pendingDuckPct);
+    pendingDuckPct = pct;
+    const keep = 100 - pct;
+    if (duckRange) duckRange.value = String(pct);
+    if (duckNumber && syncNumberInput) duckNumber.value = String(pct);
+    if (duckPreview) {
+      duckPreview.innerHTML = `白噪音开启时，歌曲音量自动降低 <b>${pct}%</b>（保留 <b>${keep}%</b> 音量），暂停白噪音后恢复原音量`;
+    }
+    if (duckKeepBar) duckKeepBar.style.width = `${keep}%`;
+    if (duckCutBar) duckCutBar.style.width = `${pct}%`;
+    if (duckKeepVal) duckKeepVal.textContent = `${keep}%`;
+    if (duckCutVal) duckCutVal.textContent = `${pct}%`;
+  };
+
+  if (duckRange) {
+    duckRange.oninput = () => syncDuckUi(duckRange.value, true);
+  }
+  if (duckNumber) {
+    duckNumber.oninput = () => {
+      if (duckNumber.value === '') return;
+      syncDuckUi(duckNumber.value, false);
+    };
+    duckNumber.onchange = () => syncDuckUi(duckNumber.value, true);
+    duckNumber.onblur = () => syncDuckUi(duckNumber.value, true);
+  }
+  if (saveDuckBtn) {
+    saveDuckBtn.onclick = async () => {
+      const nextPct = parseDuckingReducePercent(duckNumber ? duckNumber.value : pendingDuckPct);
+      syncDuckUi(nextPct, true);
+      saveDuckBtn.disabled = true;
+      saveDuckBtn.textContent = '保存中…';
+      try {
+        const { data, error } = await supabase
+          .from('app_settings')
+          .upsert(
+            {
+              key: 'ambient_ducking',
+              value: { reduce_percent: nextPct },
+            },
+            { onConflict: 'key' },
+          )
+          .select('key, value, updated_at')
+          .single();
+        if (error) {
+          toast(`保存混音设置失败：${error.message}`);
+          return;
+        }
+        state.ambientDuckingReducePercent = parseDuckingReducePercent(data?.value, nextPct);
+        state.ambientDuckingUpdatedAt = data?.updated_at || new Date().toISOString();
+        toast(`混音设置已保存：白噪音开启时歌曲音量降低 ${state.ambientDuckingReducePercent}%（保留 ${100 - state.ambientDuckingReducePercent}%）`);
+        renderAmbientView(el);
+      } catch (err) {
+        toast(`保存混音设置失败：${err?.message || err}`);
+      } finally {
+        if (saveDuckBtn.isConnected) {
+          saveDuckBtn.disabled = false;
+          saveDuckBtn.innerHTML = `${ic('check', 14)} 保存混音设置`;
+        }
+      }
+    };
+  }
 
   $$('[data-acat]', el).forEach((btn) => {
     btn.onclick = () => {
