@@ -2395,6 +2395,18 @@ th.r {
   gap: 10px;
 }
 
+.combo-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.combo-missing-ref {
+  color: var(--amber);
+  font-weight: 500;
+}
+
 .diary-img-strip {
   display: flex;
   flex-wrap: wrap;

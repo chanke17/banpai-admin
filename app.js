@@ -2246,14 +2246,36 @@ function renderTracksView(el) {
     btn.onclick = () => {
       const track = state.tracks.find((item) => item.id === btn.dataset.delTrack);
       if (!track) return;
+      const affectedCombos = state.recommendedCombos.filter((c) => c.primary_track_id === track.id);
+      const comboRefText = formatComboRefList(affectedCombos);
+      const message =
+        affectedCombos.length > 0
+          ? `该曲目正被${comboRefText}推荐组合引用，删除后对应组合将自动下架并保留卡片信息，稍后可在「推荐组合」中重新绑定新曲目。此操作同时会永久删除该曲目及其歌单关联。`
+          : '此操作将从线上 Supabase 数据库永久删除该曲目及其歌单关联，App 下次同步后将不再显示。';
       openConfirm({
         title: `删除曲目《${track.title}》？`,
-        message: '此操作将从线上 Supabase 数据库永久删除该曲目及其歌单关联，App 下次同步后将不再显示。',
+        message,
         onConfirm: async () => {
           const { error } = await supabase.from('tracks').delete().eq('id', track.id);
           if (error) throw error;
           state.tracks = state.tracks.filter((item) => item.id !== track.id);
-          toast(`已删除《${track.title}》`);
+          state.scenes = state.scenes.map((s) =>
+            s.default_track_id === track.id ? { ...s, default_track_id: null } : s,
+          );
+          if (affectedCombos.length > 0) {
+            state.recommendedCombos = state.recommendedCombos.map((c) =>
+              c.primary_track_id === track.id
+                ? {
+                    ...c,
+                    primary_track_id: null,
+                    is_active: c.primary_kind === 'track' ? false : c.is_active,
+                  }
+                : c,
+            );
+            toast(`已删除《${track.title}》，${comboRefText}推荐组合已自动下架，可在「推荐组合」重新绑定新曲目`);
+          } else {
+            toast(`已删除《${track.title}》`);
+          }
           renderWorkspace();
         },
       });
@@ -3922,11 +3944,54 @@ function ambientCategoryLabel(cat) {
 }
 
 function ambientNameById(id) {
-  return state.ambientSounds.find((a) => a.id === id)?.name || id || '—';
+  if (!id) return '未绑定';
+  return state.ambientSounds.find((a) => a.id === id)?.name || id;
 }
 
 function trackTitleById(id) {
-  return state.tracks.find((t) => t.id === id)?.title || id || '—';
+  if (!id) return '未绑定';
+  return state.tracks.find((t) => t.id === id)?.title || id;
+}
+
+function formatComboRefList(combos) {
+  if (!Array.isArray(combos) || combos.length === 0) return '';
+  if (combos.length === 1) return `「${combos[0].title}」`;
+  const preview = combos
+    .slice(0, 2)
+    .map((c) => `「${c.title}」`)
+    .join('');
+  return `${preview}等 ${combos.length} 个`;
+}
+
+function getComboBindingIssues(c) {
+  const missingPrimaryTrack =
+    c.primary_kind === 'track' &&
+    (!c.primary_track_id || !state.tracks.some((t) => t.id === c.primary_track_id));
+  const missingPrimaryAmbient =
+    c.primary_kind === 'ambient' &&
+    (!c.primary_ambient_id || !state.ambientSounds.some((a) => a.id === c.primary_ambient_id));
+  const missingSecondaryAmbient =
+    !c.secondary_ambient_id || !state.ambientSounds.some((a) => a.id === c.secondary_ambient_id);
+
+  const missingParts = [];
+  if (missingPrimaryTrack) missingParts.push('待绑定曲目');
+  if (missingPrimaryAmbient) missingParts.push('待绑定主白噪音');
+  if (missingSecondaryAmbient) missingParts.push('待绑定辅白噪音');
+
+  const hasIssue = missingParts.length > 0;
+  let badgeText = '';
+  if (hasIssue) {
+    const suffix = c.is_active ? '（请尽快重绑）' : '（已自动下架）';
+    badgeText = `${missingParts.join(' / ')}${suffix}`;
+  }
+
+  return {
+    missingPrimaryTrack,
+    missingPrimaryAmbient,
+    missingSecondaryAmbient,
+    hasIssue,
+    badgeText,
+  };
 }
 
 function fmtPct(v) {
@@ -4209,21 +4274,40 @@ function renderAmbientView(el) {
       const id = btn.dataset.delAmb;
       const item = state.ambientSounds.find((a) => a.id === id);
       if (!item) return;
-      const usedBy = state.recommendedCombos.filter(
+      const affectedCombos = state.recommendedCombos.filter(
         (c) => c.secondary_ambient_id === id || c.primary_ambient_id === id,
       );
-      if (usedBy.length > 0) {
-        toast(`无法删除：正被推荐组合「${usedBy.map((c) => c.title).join('、')}」引用，请先调整对应组合`);
-        return;
-      }
+      const comboRefText = formatComboRefList(affectedCombos);
+      const message =
+        affectedCombos.length > 0
+          ? `该白噪音正被${comboRefText}推荐组合引用，删除后对应组合将自动下架并保留卡片信息，稍后可在「推荐组合」中重新绑定白噪音。删除后 App 与小程序将不再拉取该白噪音，此操作不可撤销。`
+          : '删除后 App 与小程序将不再拉取该白噪音，此操作不可撤销。';
       openConfirm({
         title: `删除白噪音「${item.name}」？`,
-        message: '删除后 App 与小程序将不再拉取该白噪音，此操作不可撤销。',
+        message,
         onConfirm: async () => {
           const { error } = await supabase.from('ambient_sounds').delete().eq('id', id);
           if (error) throw error;
           state.ambientSounds = state.ambientSounds.filter((a) => a.id !== id);
-          toast(`已删除白噪音「${item.name}」`);
+          if (affectedCombos.length > 0) {
+            state.recommendedCombos = state.recommendedCombos.map((c) => {
+              if (c.primary_ambient_id !== id && c.secondary_ambient_id !== id) return c;
+              const detachedPrimary = c.primary_ambient_id === id;
+              const detachedSecondary = c.secondary_ambient_id === id;
+              return {
+                ...c,
+                primary_ambient_id: detachedPrimary ? null : c.primary_ambient_id,
+                secondary_ambient_id: detachedSecondary ? null : c.secondary_ambient_id,
+                is_active:
+                  (c.primary_kind === 'ambient' && detachedPrimary) || detachedSecondary
+                    ? false
+                    : c.is_active,
+              };
+            });
+            toast(`已删除白噪音「${item.name}」，${comboRefText}推荐组合已自动下架，可在「推荐组合」重新绑定`);
+          } else {
+            toast(`已删除白噪音「${item.name}」`);
+          }
           renderWorkspace();
         },
       });
@@ -4507,10 +4591,11 @@ function renderCombosView(el) {
     (a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0) || String(a.id).localeCompare(String(b.id)),
   );
   const activeCount = list.filter((c) => c.is_active).length;
+  const needsRebindCount = list.filter((c) => getComboBindingIssues(c).hasIssue).length;
 
   el.innerHTML = `
     <div class="toolbar">
-      <span class="muted" style="font-size:12.5px">共 <b>${list.length}</b> 组首页推荐组合 · 当前启用 <b>${activeCount}</b> 组（按排序权重展示）</span>
+      <span class="muted" style="font-size:12.5px">共 <b>${list.length}</b> 组首页推荐组合 · 当前启用 <b>${activeCount}</b> 组${needsRebindCount > 0 ? ` · <span class="combo-missing-ref">待重绑 <b>${needsRebindCount}</b> 组</span>` : ''}（按排序权重展示）</span>
       <div class="grow"></div>
       <button type="button" class="btn primary sm" id="btn-new-combo">${ic('plus', 14)} 新增推荐组合</button>
     </div>
@@ -4534,18 +4619,28 @@ function renderCombosView(el) {
             <tbody>
               ${list
                 .map((c, idx) => {
-                  const primaryLabel =
+                  const issues = getComboBindingIssues(c);
+                  const primaryHtml =
                     c.primary_kind === 'track'
-                      ? `曲目 · ${trackTitleById(c.primary_track_id)}`
-                      : `白噪音 · ${ambientNameById(c.primary_ambient_id)}`;
-                  const secondaryLabel = `白噪音 · ${ambientNameById(c.secondary_ambient_id)}`;
+                      ? issues.missingPrimaryTrack
+                        ? '<span class="combo-missing-ref">曲目 · 待绑定（原曲目已删除）</span>'
+                        : `曲目 · ${esc(trackTitleById(c.primary_track_id))}`
+                      : issues.missingPrimaryAmbient
+                        ? '<span class="combo-missing-ref">白噪音 · 待绑定（原白噪音已删除）</span>'
+                        : `白噪音 · ${esc(ambientNameById(c.primary_ambient_id))}`;
+                  const secondaryHtml = issues.missingSecondaryAmbient
+                    ? '<span class="combo-missing-ref">白噪音 · 待绑定（原白噪音已删除）</span>'
+                    : `白噪音 · ${esc(ambientNameById(c.secondary_ambient_id))}`;
                   return `
                     <tr>
                       <td>
                         <div class="cell-media">
                           ${renderThumb(c.cover_url, c.title, '#EAE6DF')}
                           <div>
-                            <b>${esc(c.title)}</b>
+                            <div class="combo-title-row">
+                              <b>${esc(c.title)}</b>
+                              ${issues.hasIssue ? `<span class="pill warn">${esc(issues.badgeText)}</span>` : ''}
+                            </div>
                             <small>${esc(c.subtitle || '—')} · <code>${esc(c.id)}</code></small>
                           </div>
                         </div>
@@ -4557,7 +4652,7 @@ function renderCombosView(el) {
                         <div class="vol-meter-stack">
                           <div class="vol-meter-row">
                             <div class="vol-meter-head">
-                              <span>主：${esc(primaryLabel)}</span>
+                              <span>主：${primaryHtml}</span>
                               <b class="num">${fmtPct(c.primary_volume)}</b>
                             </div>
                             <div class="vol-meter-track">
@@ -4566,7 +4661,7 @@ function renderCombosView(el) {
                           </div>
                           <div class="vol-meter-row">
                             <div class="vol-meter-head">
-                              <span>辅：${esc(secondaryLabel)}</span>
+                              <span>辅：${secondaryHtml}</span>
                               <b class="num">${fmtPct(c.secondary_volume)}</b>
                             </div>
                             <div class="vol-meter-track">
@@ -4587,7 +4682,7 @@ function renderCombosView(el) {
                       </td>
                       <td class="r">
                         <div style="display:inline-flex;gap:6px;align-items:center">
-                          <button type="button" class="btn ghost sm" data-edit-combo="${esc(c.id)}">${ic('edit', 14)} 编辑</button>
+                          <button type="button" class="btn ${issues.hasIssue ? 'sm' : 'ghost sm'}" data-edit-combo="${esc(c.id)}">${ic('edit', 14)} ${issues.hasIssue ? '重新绑定' : '编辑'}</button>
                           <button type="button" class="btn ghost sm bad" data-del-combo="${esc(c.id)}">${ic('trash', 14)}</button>
                         </div>
                       </td>
@@ -4612,6 +4707,11 @@ function renderCombosView(el) {
       const item = state.recommendedCombos.find((c) => c.id === id);
       if (!item) return;
       const next = !item.is_active;
+      if (next && getComboBindingIssues(item).hasIssue) {
+        toast(`「${item.title}」缺少绑定声源，请先重新绑定曲目/白噪音后再启用`);
+        openComboDrawer(item);
+        return;
+      }
       sw.disabled = true;
       const { error } = await supabase.from('recommended_combos').update({ is_active: next }).eq('id', id);
       sw.disabled = false;
@@ -4685,9 +4785,23 @@ function renderCombosView(el) {
 
 function openComboDrawer(existing) {
   const isEdit = Boolean(existing);
+  const existingIssues = existing ? getComboBindingIssues(existing) : null;
   const maxSort = state.recommendedCombos.reduce((m, c) => Math.max(m, Number(c.sort_order) || 0), 0);
   const sortedAmbients = [...state.ambientSounds].sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0));
   const sortedTracks = [...state.tracks].sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0));
+
+  const validExistingTrackId =
+    existing?.primary_track_id && state.tracks.some((t) => t.id === existing.primary_track_id)
+      ? existing.primary_track_id
+      : '';
+  const validExistingPrimaryAmbientId =
+    existing?.primary_ambient_id && state.ambientSounds.some((a) => a.id === existing.primary_ambient_id)
+      ? existing.primary_ambient_id
+      : '';
+  const validExistingSecondaryAmbientId =
+    existing?.secondary_ambient_id && state.ambientSounds.some((a) => a.id === existing.secondary_ambient_id)
+      ? existing.secondary_ambient_id
+      : '';
 
   const draft = {
     id: existing?.id || slugId('combo'),
@@ -4696,11 +4810,12 @@ function openComboDrawer(existing) {
     tag: existing?.tag || '',
     cover_url: existing?.cover_url || '',
     primary_kind: existing?.primary_kind === 'track' ? 'track' : 'ambient',
-    primary_track_id: existing?.primary_track_id || sortedTracks[0]?.id || '',
-    primary_ambient_id: existing?.primary_ambient_id || sortedAmbients[0]?.id || '',
+    primary_track_id: isEdit ? validExistingTrackId : sortedTracks[0]?.id || '',
+    primary_ambient_id: isEdit ? validExistingPrimaryAmbientId : sortedAmbients[0]?.id || '',
     primary_volume: existing?.primary_volume != null ? Number(existing.primary_volume) : 0.65,
-    secondary_ambient_id:
-      existing?.secondary_ambient_id || sortedAmbients[1]?.id || sortedAmbients[0]?.id || '',
+    secondary_ambient_id: isEdit
+      ? validExistingSecondaryAmbientId
+      : sortedAmbients[1]?.id || sortedAmbients[0]?.id || '',
     secondary_volume: existing?.secondary_volume != null ? Number(existing.secondary_volume) : 0.55,
     sort_order: existing?.sort_order ?? maxSort + 10,
     is_active: existing ? existing.is_active !== false : true,
@@ -4709,6 +4824,15 @@ function openComboDrawer(existing) {
   openDrawer(
     isEdit ? `编辑推荐组合 · ${existing.title}` : '新增推荐组合',
     `
+      ${
+        existingIssues?.hasIssue
+          ? `
+        <div class="auth-alert warn" style="margin-bottom:14px">
+          <b>${esc(existingIssues.badgeText)}：</b>该组合原绑定的曲目或白噪音已被删除，系统已自动将其下架以防客户端播放异常。请在下方重新选择声源，并按需打开「线上启用」后保存。
+        </div>
+      `
+          : ''
+      }
       <div class="form-section">
         <div class="form-section-title">基础信息</div>
         <div class="form-grid-2">
@@ -4754,8 +4878,9 @@ function openComboDrawer(existing) {
         </div>
 
         <div class="form-row" id="c-primary-track-row" style="${draft.primary_kind === 'track' ? '' : 'display:none'}">
-          <label>主声道曲目</label>
+          <label>主声道曲目 ${draft.is_active ? '<span class="muted">启用时必填</span>' : ''}</label>
           <select id="c-primary-track">
+            <option value="" ${!draft.primary_track_id ? 'selected' : ''}>— 请选择曲目 —</option>
             ${sortedTracks
               .map(
                 (t) =>
@@ -4766,8 +4891,9 @@ function openComboDrawer(existing) {
         </div>
 
         <div class="form-row" id="c-primary-ambient-row" style="${draft.primary_kind === 'ambient' ? '' : 'display:none'}">
-          <label>主声道白噪音</label>
+          <label>主声道白噪音 ${draft.is_active ? '<span class="muted">启用时必填</span>' : ''}</label>
           <select id="c-primary-ambient">
+            <option value="" ${!draft.primary_ambient_id ? 'selected' : ''}>— 请选择主声道白噪音 —</option>
             ${sortedAmbients
               .map(
                 (a) =>
@@ -4786,8 +4912,9 @@ function openComboDrawer(existing) {
         </div>
 
         <div class="form-row" style="margin-top:4px">
-          <label>辅声道白噪音 <span class="muted">必填</span></label>
+          <label>辅声道白噪音 <span class="muted">启用时必填</span></label>
           <select id="c-secondary-ambient">
+            <option value="" ${!draft.secondary_ambient_id ? 'selected' : ''}>— 请选择辅声道白噪音 —</option>
             ${sortedAmbients
               .map(
                 (a) =>
@@ -4834,11 +4961,14 @@ function openComboDrawer(existing) {
     const sVol = Number($('#c-svol').value);
     $('#c-pvol-label').textContent = `${pVol}%`;
     $('#c-svol-label').textContent = `${sVol}%`;
+    const selectedPrimaryTrack = $('#c-primary-track').value.trim();
+    const selectedPrimaryAmbient = $('#c-primary-ambient').value.trim();
+    const selectedSecondaryAmbient = $('#c-secondary-ambient').value.trim();
     const pName =
       draft.primary_kind === 'track'
-        ? `曲目 · ${trackTitleById($('#c-primary-track').value)}`
-        : `白噪音 · ${ambientNameById($('#c-primary-ambient').value)}`;
-    const sName = `白噪音 · ${ambientNameById($('#c-secondary-ambient').value)}`;
+        ? `曲目 · ${selectedPrimaryTrack ? trackTitleById(selectedPrimaryTrack) : '待选择'}`
+        : `白噪音 · ${selectedPrimaryAmbient ? ambientNameById(selectedPrimaryAmbient) : '待选择'}`;
+    const sName = `白噪音 · ${selectedSecondaryAmbient ? ambientNameById(selectedSecondaryAmbient) : '待选择'}`;
     $('#c-mix-preview').innerHTML = `
       <div style="font-size:11.5px;color:var(--ink-3);font-weight:500">双声道实时比例预览</div>
       <div class="vol-meter-row">
@@ -4924,9 +5054,9 @@ function openComboDrawer(existing) {
     }
     const id = $('#c-id').value.trim();
     const title = $('#c-title').value.trim();
-    const secondaryId = $('#c-secondary-ambient').value.trim();
-    const primaryTrackId = draft.primary_kind === 'track' ? $('#c-primary-track').value.trim() : null;
-    const primaryAmbientId = draft.primary_kind === 'ambient' ? $('#c-primary-ambient').value.trim() : null;
+    const secondaryId = $('#c-secondary-ambient').value.trim() || null;
+    const primaryTrackId = draft.primary_kind === 'track' ? $('#c-primary-track').value.trim() || null : null;
+    const primaryAmbientId = draft.primary_kind === 'ambient' ? $('#c-primary-ambient').value.trim() || null : null;
 
     if (!id) {
       toast('请填写组合 ID');
@@ -4936,16 +5066,16 @@ function openComboDrawer(existing) {
       toast('请填写组合名称');
       return;
     }
-    if (draft.primary_kind === 'track' && !primaryTrackId) {
-      toast('请选择主声道曲目');
+    if (draft.is_active && draft.primary_kind === 'track' && !primaryTrackId) {
+      toast('线上启用前请先选择主声道曲目');
       return;
     }
-    if (draft.primary_kind === 'ambient' && !primaryAmbientId) {
-      toast('请选择主声道白噪音');
+    if (draft.is_active && draft.primary_kind === 'ambient' && !primaryAmbientId) {
+      toast('线上启用前请先选择主声道白噪音');
       return;
     }
-    if (!secondaryId) {
-      toast('请选择辅声道白噪音');
+    if (draft.is_active && !secondaryId) {
+      toast('线上启用前请先选择辅声道白噪音');
       return;
     }
 
