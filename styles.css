@@ -2860,12 +2860,19 @@ th.r {
   border: 1px solid var(--line);
 }
 
+.vip-code-gen-bar .field > span {
+  white-space: nowrap;
+  flex: none;
+}
+
 .vip-note-field {
-  flex: 1 1 200px;
+  flex: 1 1 220px;
 }
 
 .vip-note-field input {
-  width: 100%;
+  flex: 1;
+  min-width: 140px;
+  width: auto;
 }
 
 .vip-fresh-codes {
