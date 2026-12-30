@@ -6035,7 +6035,7 @@ function renderVipView(el) {
                   <div class="form-row">
                     <label>
                       <span>收费价格（元）</span>
-                      <span class="muted num" data-plan-fen-hint="${esc(plan.id)}">${plan.price_fen} 分${plan.price_fen === 1 ? ' · 1分测试' : ''}</span>
+                      <span class="muted num" data-plan-fen-hint="${esc(plan.id)}">${plan.price_fen}分${plan.price_fen === 1 ? '·测试' : ''}</span>
                     </label>
                     <input
                       type="number"
@@ -6466,7 +6466,7 @@ function renderVipView(el) {
 
     if (fenHintEl) {
       fenHintEl.textContent =
-        priceFen !== null ? `${priceFen} 分${priceFen === 1 ? ' · 1分测试' : ''}` : '请输入 ≥ 0.01 元';
+        priceFen !== null ? `${priceFen}分${priceFen === 1 ? '·测试' : ''}` : '≥ 0.01元';
     }
     if (previewEl && priceFen !== null) {
       previewEl.innerHTML = `<b>${fmtYuan(priceFen)}</b>${origFen > priceFen ? ` <s>${fmtYuan(origFen)}</s>` : ''} <small>/ ${days} 天</small>`;
