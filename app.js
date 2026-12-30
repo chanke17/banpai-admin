@@ -66,6 +66,196 @@ function describeReverbPreset(enabled, pct) {
   return { stage, feel, previewHtml };
 }
 
+const DEFAULT_VIP_MEMBERSHIP_SETTINGS = {
+  enabled: true,
+  free_preview_seconds: 15,
+  plans: [
+    {
+      id: 'monthly',
+      name: '月度会员',
+      price_fen: 1990,
+      original_price_fen: 2990,
+      duration_days: 30,
+      badge: '灵活体验',
+      enabled: true,
+    },
+    {
+      id: 'yearly',
+      name: '年度会员',
+      price_fen: 9800,
+      original_price_fen: 19800,
+      duration_days: 365,
+      badge: '超值推荐',
+      enabled: true,
+    },
+    {
+      id: 'lifetime',
+      name: '畅听永久卡',
+      price_fen: 16800,
+      original_price_fen: 36800,
+      duration_days: 36500,
+      badge: '一次解锁',
+      enabled: true,
+    },
+  ],
+  ios_guide_title: 'iOS 端会员开通指引',
+  ios_guide_text:
+    '由于微信平台运营规范，iOS 端小程序暂不支持直接支付虚拟会员。请联系客服获取会员激活码，或在下方直接输入激活码解锁全部曲库。',
+};
+
+function isTrackFree(track) {
+  return track?.is_free !== false;
+}
+
+function isMissingSchemaError(error, token = '') {
+  if (!error) return false;
+  const code = String(error.code || '').toUpperCase();
+  const msg = String(error.message || error.details || error.hint || '').toLowerCase();
+  const status = Number(error.status) || 0;
+  const matchesSchema =
+    code === '42703' ||
+    code === '42P01' ||
+    code === 'PGRST204' ||
+    code === 'PGRST205' ||
+    status === 404 ||
+    msg.includes('does not exist') ||
+    msg.includes('schema cache') ||
+    msg.includes('could not find the');
+  if (!matchesSchema) return false;
+  if (!token) return true;
+  return msg.includes(String(token).toLowerCase());
+}
+
+function fenToYuanStr(fen) {
+  const safeFen = Math.max(0, Math.round(Number(fen) || 0));
+  return (safeFen / 100).toFixed(2);
+}
+
+function yuanInputToFen(raw, { minFen = 1, allowZero = false } = {}) {
+  const str = String(raw ?? '').trim();
+  if (!str) return allowZero ? 0 : null;
+  const num = Number(str);
+  if (!Number.isFinite(num) || num < 0) return null;
+  const fen = Math.round(num * 100);
+  if (allowZero && fen === 0) return 0;
+  if (fen < minFen) return null;
+  return fen;
+}
+
+function fmtYuan(fen) {
+  const safeFen = Math.max(0, Math.round(Number(fen) || 0));
+  return `¥${(safeFen / 100).toFixed(2)}`;
+}
+
+function parseVipMembershipSettings(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const rawPreview = Number(src.free_preview_seconds);
+  const freePreviewSeconds = Number.isFinite(rawPreview)
+    ? Math.max(0, Math.min(120, Math.round(rawPreview)))
+    : DEFAULT_VIP_MEMBERSHIP_SETTINGS.free_preview_seconds;
+
+  const rawPlans = Array.isArray(src.plans) ? src.plans : [];
+  const plans = DEFAULT_VIP_MEMBERSHIP_SETTINGS.plans.map((def) => {
+    const matched = rawPlans.find((p) => p && p.id === def.id) || {};
+    const priceFen = Number.isFinite(Number(matched.price_fen))
+      ? Math.max(1, Math.round(Number(matched.price_fen)))
+      : def.price_fen;
+    const origFen = Number.isFinite(Number(matched.original_price_fen))
+      ? Math.max(0, Math.round(Number(matched.original_price_fen)))
+      : def.original_price_fen;
+    const durationDays = Number.isFinite(Number(matched.duration_days))
+      ? Math.max(1, Math.round(Number(matched.duration_days)))
+      : def.duration_days;
+    return {
+      id: def.id,
+      name: typeof matched.name === 'string' && matched.name.trim() ? matched.name.trim() : def.name,
+      price_fen: priceFen,
+      original_price_fen: origFen,
+      duration_days: durationDays,
+      badge: typeof matched.badge === 'string' ? matched.badge.trim() : def.badge,
+      enabled: typeof matched.enabled === 'boolean' ? matched.enabled : def.enabled,
+    };
+  });
+
+  return {
+    enabled: typeof src.enabled === 'boolean' ? src.enabled : DEFAULT_VIP_MEMBERSHIP_SETTINGS.enabled,
+    free_preview_seconds: freePreviewSeconds,
+    plans,
+    ios_guide_title:
+      typeof src.ios_guide_title === 'string' && src.ios_guide_title.trim()
+        ? src.ios_guide_title.trim()
+        : DEFAULT_VIP_MEMBERSHIP_SETTINGS.ios_guide_title,
+    ios_guide_text:
+      typeof src.ios_guide_text === 'string' && src.ios_guide_text.trim()
+        ? src.ios_guide_text.trim()
+        : DEFAULT_VIP_MEMBERSHIP_SETTINGS.ios_guide_text,
+  };
+}
+
+function generateRedeemCode() {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const pickChars = (len) => {
+    const out = [];
+    if (window.crypto?.getRandomValues) {
+      const buf = new Uint32Array(len);
+      window.crypto.getRandomValues(buf);
+      for (let i = 0; i < len; i += 1) {
+        out.push(alphabet[buf[i] % alphabet.length]);
+      }
+    } else {
+      for (let i = 0; i < len; i += 1) {
+        out.push(alphabet[Math.floor(Math.random() * alphabet.length)]);
+      }
+    }
+    return out.join('');
+  };
+  return `BP-${pickChars(4)}-${pickChars(4)}`;
+}
+
+async function copyTextToClipboard(text, successMsg = '已复制到剪贴板') {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+    } else {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+    }
+    toast(successMsg);
+  } catch {
+    toast('复制失败，请手动选中复制');
+  }
+}
+
+function maskOpenId(openid) {
+  const s = String(openid || '').trim();
+  if (!s) return '—';
+  if (s.length <= 12) return s;
+  return `${s.slice(0, 6)}…${s.slice(-4)}`;
+}
+
+function wxPayOrderStatusMeta(status) {
+  const st = String(status || '').toLowerCase();
+  if (st === 'paid' || st === 'success' || st === 'succeeded') {
+    return { label: '已支付', cls: 'good' };
+  }
+  if (st === 'pending' || st === 'created' || st === 'unpaid') {
+    return { label: '待支付', cls: 'warn' };
+  }
+  if (st === 'refunded') {
+    return { label: '已退款', cls: 'sky' };
+  }
+  if (st === 'closed' || st === 'cancelled' || st === 'failed') {
+    return { label: st === 'failed' ? '支付失败' : '已关闭', cls: 'bad' };
+  }
+  return { label: status || '未知', cls: '' };
+}
+
 const ICONS = {
   dash: '<rect x="3.5" y="3.5" width="7" height="8" rx="1.8"/><rect x="13.5" y="12.5" width="7" height="8" rx="1.8"/><rect x="3.5" y="14.5" width="7" height="6" rx="1.8"/><rect x="13.5" y="3.5" width="7" height="6" rx="1.8"/>',
   music: '<path d="M9 17.5V6.5l10-2V15"/><circle cx="6.5" cy="17.5" r="2.5"/><circle cx="16.5" cy="15" r="2.5"/>',
@@ -93,6 +283,9 @@ const ICONS = {
   spark: '<path d="M12 3.5 14.4 9.6 20.5 12l-6.1 2.4L12 20.5l-2.4-6.1L3.5 12l6.1-2.4Z"/>',
   waves: '<path d="M3 9c2.2 0 2.2-2.5 4.5-2.5S9.8 9 12 9s2.2-2.5 4.5-2.5S18.8 9 21 9M3 15c2.2 0 2.2-2.5 4.5-2.5S9.8 15 12 15s2.2-2.5 4.5-2.5S18.8 15 21 15"/>',
   layers: '<path d="m12 3 9 4.5-9 4.5-9-4.5Z"/><path d="m3 12 9 4.5 9-4.5"/><path d="m3 16.5 9 4.5 9-4.5"/>',
+  crown: '<path d="M3.5 17.5 5 8l4.5 4L12 6l2.5 6L19 8l1.5 9.5Z"/><path d="M4 20h16"/>',
+  lock: '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>',
+  unlock: '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 7.6-1.6"/>',
 };
 
 const ic = (name, size = 17) =>
@@ -231,12 +424,25 @@ const state = {
   audioReverbEnabled: DEFAULT_AUDIO_REVERB_ENABLED,
   audioReverbIntensityPercent: DEFAULT_AUDIO_REVERB_INTENSITY_PERCENT,
   audioReverbUpdatedAt: null,
+  vipSettings: parseVipMembershipSettings(null),
+  vipSettingsUpdatedAt: null,
+  vipRedeemCodes: [],
+  vipRedeemCodesError: null,
+  vipRedeemCodesLoaded: false,
+  vipPayOrders: [],
+  vipPayOrdersError: null,
+  vipPayOrdersLoaded: false,
+  vipLoadingRecords: false,
+  vipLastGeneratedCodes: [],
+  vipTrackSearch: '',
+  vipTrackAccessFilter: 'all',
   userMetrics: null,
   userMetricsError: null,
   // Filters
   trackSearch: '',
   trackScene: 'all',
   trackPub: 'all',
+  trackAccess: 'all',
   trackVideo: 'all',
   trackSort: 'sort_order',
   ambientCategory: 'all',
@@ -260,6 +466,7 @@ const ROUTES = [
       ['quotes', '每日诗句', 'quote'],
     ],
   },
+  { group: '运营设置', items: [['vip', '会员与收费', 'crown']] },
   { group: '社区运营', items: [['diary', '半拍小窝', 'diary']] },
 ];
 
@@ -361,7 +568,7 @@ async function fetchAllData(showToastOnDone = false) {
       supabase.from('content_reports').select('*').order('created_at', { ascending: false }).limit(120),
       supabase.from('ambient_sounds').select('*').order('sort_order', { ascending: true }).order('id', { ascending: true }),
       supabase.from('recommended_combos').select('*').order('sort_order', { ascending: true }).order('id', { ascending: true }),
-      supabase.from('app_settings').select('key, value, updated_at').in('key', ['ambient_ducking', 'audio_reverb']),
+      supabase.from('app_settings').select('key, value, updated_at').in('key', ['ambient_ducking', 'audio_reverb', 'vip_membership']),
       supabase.rpc('get_admin_user_metrics', { p_days: 14 }),
     ]);
 
@@ -398,6 +605,14 @@ async function fetchAllData(showToastOnDone = false) {
           state.audioReverbIntensityPercent = parseReverbIntensityPercent(reverbRow.value);
           state.audioReverbUpdatedAt = reverbRow.updated_at || null;
         }
+        const vipRow = appSettingsRes.data.find((row) => row.key === 'vip_membership');
+        if (vipRow) {
+          state.vipSettings = parseVipMembershipSettings(vipRow.value);
+          state.vipSettingsUpdatedAt = vipRow.updated_at || null;
+        }
+      }
+      if (state.route === 'vip') {
+        await fetchVipRecords(true, false);
       }
       if (showToastOnDone) {
         toast(metricsRes.error ? '内容数据已刷新，用户统计暂不可用' : '已从 Supabase 同步最新线上数据');
@@ -406,6 +621,47 @@ async function fetchAllData(showToastOnDone = false) {
   } finally {
     state.loadingData = false;
     renderApp();
+  }
+}
+
+async function fetchVipRecords(force = false, shouldRender = true) {
+  if (!supabase || !state.isAdmin) return;
+  if (!force && state.vipRedeemCodesLoaded && state.vipPayOrdersLoaded) return;
+  if (state.vipLoadingRecords) return;
+  state.vipLoadingRecords = true;
+  try {
+    const [codesRes, ordersRes] = await Promise.all([
+      supabase.from('vip_redeem_codes').select('*').order('created_at', { ascending: false }).limit(80),
+      supabase.from('wx_pay_orders').select('*').order('created_at', { ascending: false }).limit(80),
+    ]);
+
+    if (codesRes.error) {
+      state.vipRedeemCodes = [];
+      state.vipRedeemCodesError = isMissingSchemaError(codesRes.error)
+        ? '尚未检测到 vip_redeem_codes 表（请确认已执行 0012_vip_membership_wxpay.sql 迁移）'
+        : codesRes.error.message || '暂无法拉取激活码记录';
+    } else {
+      state.vipRedeemCodes = codesRes.data || [];
+      state.vipRedeemCodesError = null;
+    }
+    state.vipRedeemCodesLoaded = true;
+
+    if (ordersRes.error) {
+      state.vipPayOrders = [];
+      state.vipPayOrdersError = isMissingSchemaError(ordersRes.error)
+        ? '尚未检测到 wx_pay_orders 表（请确认已执行 0012_vip_membership_wxpay.sql 迁移）'
+        : ordersRes.error.message || '暂无法拉取微信支付订单';
+    } else {
+      state.vipPayOrders = ordersRes.data || [];
+      state.vipPayOrdersError = null;
+    }
+    state.vipPayOrdersLoaded = true;
+  } finally {
+    state.vipLoadingRecords = false;
+    if (shouldRender && state.route === 'vip') {
+      const view = $('#view');
+      if (view) renderVipView(view);
+    }
   }
 }
 
@@ -1458,6 +1714,7 @@ function renderWorkspace() {
   const activeOnboardingCount = state.onboardingVideos.filter((v) => v.is_active).length;
   const activeAmbientCount = state.ambientSounds.filter((a) => a.is_active).length;
   const activeCombosCount = state.recommendedCombos.filter((c) => c.is_active).length;
+  const vipTrackCount = state.tracks.filter((t) => !isTrackFree(t)).length;
 
   const navHtml = ROUTES.map(
     (g) => `
@@ -1470,6 +1727,14 @@ function renderWorkspace() {
             if (key === 'combos') badge = `<span class="count">${activeCombosCount}</span>`;
             if (key === 'tracks') badge = `<span class="count">${state.tracks.length}</span>`;
             if (key === 'onboarding') badge = `<span class="count">${activeOnboardingCount}</span>`;
+            if (key === 'vip') {
+              const vipLabel = state.vipSettings.enabled
+                ? vipTrackCount > 0
+                  ? `VIP ${vipTrackCount}`
+                  : '已开启'
+                : '已关闭';
+              badge = `<span class="count">${vipLabel}</span>`;
+            }
             if (key === 'diary' && pendingDiaries + pendingReports > 0) {
               badge = `<span class="count">${pendingDiaries + pendingReports}</span>`;
             }
@@ -1558,6 +1823,12 @@ function renderWorkspace() {
   else if (cur === 'scenes') renderScenesView(view);
   else if (cur === 'playlists') renderPlaylistsView(view);
   else if (cur === 'quotes') renderQuotesView(view);
+  else if (cur === 'vip') {
+    renderVipView(view);
+    if (!state.vipRedeemCodesLoaded && !state.vipLoadingRecords) {
+      fetchVipRecords(false, true);
+    }
+  }
   else if (cur === 'diary') renderDiaryView(view);
 }
 
@@ -2014,7 +2285,7 @@ function renderDashboard(el) {
                       <div class="badges">
                         ${isRemoteUrl(t.video_url) ? `<span class="pill dark">${ic('video', 11)} 动态视频</span>` : '<span class="pill">无视频</span>'}
                         ${t.is_featured ? '<span class="pill coral">精选</span>' : ''}
-                        ${t.is_member_only ? '<span class="pill warn">VIP</span>' : ''}
+                        ${!isTrackFree(t) ? '<span class="pill warn">VIP 会员</span>' : '<span class="pill good">免费</span>'}
                       </div>
                     </td>
                     <td>
@@ -2086,6 +2357,72 @@ function renderDashboard(el) {
 }
 
 /* ---------------- 页面 2：歌曲管理（核心模块） ---------------- */
+function renderAccessTogglePillHtml(track, compact = false) {
+  const free = isTrackFree(track);
+  const freeLabel = compact ? '免费' : '免费畅听';
+  const vipLabel = compact ? 'VIP 会员' : '会员专享 VIP';
+  return `
+    <div class="access-pill-seg ${compact ? 'compact' : ''}" role="group" aria-label="设置《${esc(track.title)}》收费权限">
+      <button
+        type="button"
+        class="access-pill-btn free ${free ? 'on' : ''}"
+        data-set-track-free="${esc(track.id)}"
+        data-free-val="true"
+        aria-pressed="${free ? 'true' : 'false'}"
+        title="设为免费畅听（所有用户免费听全曲）"
+      >${freeLabel}</button>
+      <button
+        type="button"
+        class="access-pill-btn vip ${!free ? 'on' : ''}"
+        data-set-track-free="${esc(track.id)}"
+        data-free-val="false"
+        aria-pressed="${!free ? 'true' : 'false'}"
+        title="设为会员专享 VIP（非会员试听后弹开通会员）"
+      >${vipLabel}</button>
+    </div>
+  `;
+}
+
+async function toggleTrackFreeStatus(trackId, nextIsFree, triggerBtn) {
+  const track = state.tracks.find((item) => item.id === trackId);
+  if (!track) return;
+  const curIsFree = isTrackFree(track);
+  if (curIsFree === nextIsFree) return;
+
+  const group = triggerBtn?.closest('.access-pill-seg');
+  const groupBtns = group ? $$('button', group) : triggerBtn ? [triggerBtn] : [];
+  groupBtns.forEach((b) => {
+    b.disabled = true;
+  });
+
+  try {
+    const { error } = await supabase
+      .from('tracks')
+      .update({ is_free: nextIsFree, is_member_only: !nextIsFree })
+      .eq('id', trackId);
+    if (error) {
+      if (isMissingSchemaError(error, 'is_free')) {
+        toast('请先在 Supabase 执行 0012_vip_membership_wxpay.sql 迁移以启用 tracks.is_free 字段');
+      } else {
+        toast(`切换收费权限失败：${error.message}`);
+      }
+      groupBtns.forEach((b) => {
+        b.disabled = false;
+      });
+      return;
+    }
+    track.is_free = nextIsFree;
+    track.is_member_only = !nextIsFree;
+    toast(`《${track.title}》已设为${nextIsFree ? '免费畅听' : '会员专享 VIP'}`);
+    renderWorkspace();
+  } catch (err) {
+    toast(`切换收费权限失败：${err?.message || err}`);
+    groupBtns.forEach((b) => {
+      b.disabled = false;
+    });
+  }
+}
+
 function getFilteredTracks() {
   const kw = state.trackSearch.trim().toLowerCase();
   let list = state.tracks.filter((t) => {
@@ -2097,6 +2434,9 @@ function getFilteredTracks() {
     const isPub = t.is_published !== false && t.status === 'published';
     if (state.trackPub === 'published' && !isPub) return false;
     if (state.trackPub === 'draft' && isPub) return false;
+    const free = isTrackFree(t);
+    if (state.trackAccess === 'free' && !free) return false;
+    if (state.trackAccess === 'vip' && free) return false;
     const hasVideo = isRemoteUrl(t.video_url);
     if (state.trackVideo === 'with_video' && !hasVideo) return false;
     if (state.trackVideo === 'no_video' && hasVideo) return false;
@@ -2369,6 +2709,14 @@ function renderTracksView(el) {
             </select>
           </label>
           <label class="field">
+            <span class="muted">收费权限</span>
+            <select id="trk-access">
+              <option value="all" ${state.trackAccess === 'all' ? 'selected' : ''}>全部权限</option>
+              <option value="free" ${state.trackAccess === 'free' ? 'selected' : ''}>免费畅听</option>
+              <option value="vip" ${state.trackAccess === 'vip' ? 'selected' : ''}>会员专享 VIP</option>
+            </select>
+          </label>
+          <label class="field">
             <span class="muted">动态视频</span>
             <select id="trk-video">
               <option value="all" ${state.trackVideo === 'all' ? 'selected' : ''}>全部</option>
@@ -2397,6 +2745,7 @@ function renderTracksView(el) {
                 <th>所属场景</th>
                 <th>时长</th>
                 <th>心情标签</th>
+                <th>收费权限</th>
                 <th>标识</th>
                 <th>权重</th>
                 <th>上架</th>
@@ -2433,11 +2782,13 @@ function renderTracksView(el) {
                             </div>
                           </td>
                           <td>
+                            ${renderAccessTogglePillHtml(t, true)}
+                          </td>
+                          <td>
                             <div class="badges">
                               ${hasVideo ? `<span class="pill dark">${ic('video', 11)} 动态视频</span>` : ''}
                               ${t.is_featured ? '<span class="pill coral">精选</span>' : ''}
-                              ${t.is_member_only ? '<span class="pill warn">VIP</span>' : ''}
-                              ${!hasVideo && !t.is_featured && !t.is_member_only ? '<span class="muted" style="font-size:12px">普通</span>' : ''}
+                              ${!hasVideo && !t.is_featured ? '<span class="muted" style="font-size:12px">普通</span>' : ''}
                             </div>
                           </td>
                           <td class="num muted">${t.sort_order ?? 0}</td>
@@ -2460,7 +2811,7 @@ function renderTracksView(el) {
                       `;
                       })
                       .join('')
-                  : '<tr><td colspan="9"><div class="empty"><b>没有符合条件的曲目</b>试试调整筛选条件或点击右上角新建歌曲</div></td></tr>'
+                  : '<tr><td colspan="10"><div class="empty"><b>没有符合条件的曲目</b>试试调整筛选条件或点击右上角新建歌曲</div></td></tr>'
               }
             </tbody>
           </table>
@@ -2488,6 +2839,10 @@ function renderTracksView(el) {
     state.trackPub = e.target.value;
     renderTracksView(el);
   };
+  $('#trk-access').onchange = (e) => {
+    state.trackAccess = e.target.value;
+    renderTracksView(el);
+  };
   $('#trk-video').onchange = (e) => {
     state.trackVideo = e.target.value;
     renderTracksView(el);
@@ -2497,6 +2852,14 @@ function renderTracksView(el) {
     renderTracksView(el);
   };
   $('#trk-add').onclick = () => openTrackDrawer(null);
+
+  $$('[data-set-track-free]', el).forEach((btn) => {
+    btn.onclick = () => {
+      const id = btn.dataset.setTrackFree;
+      const nextIsFree = btn.dataset.freeVal === 'true';
+      toggleTrackFreeStatus(id, nextIsFree, btn);
+    };
+  });
 
   $$('[data-toggle-pub]', el).forEach((btn) => {
     btn.onclick = async () => {
@@ -2582,7 +2945,8 @@ function openTrackDrawer(existing) {
     tags: Array.isArray(existing?.tags) ? [...existing.tags] : ['治愈'],
     duration_sec: existing?.duration_sec ?? 240,
     sort_order: existing?.sort_order ?? state.tracks.length + 1,
-    is_member_only: Boolean(existing?.is_member_only),
+    is_free: existing ? isTrackFree(existing) : true,
+    is_member_only: existing ? !isTrackFree(existing) : false,
     is_featured: Boolean(existing?.is_featured),
     is_published: existing ? existing.is_published !== false && existing.status === 'published' : true,
     description: existing?.description || '',
@@ -2660,6 +3024,18 @@ function openTrackDrawer(existing) {
           </div>
         </div>
 
+        <div class="form-row">
+          <label>收听权限 <span class="muted" id="f-access-hint">${draft.is_free ? '所有用户免费听全曲' : '非会员试听后引导开通会员'}</span></label>
+          <div class="access-drawer-seg" id="f-access-seg" role="group" aria-label="收听权限">
+            <button type="button" class="access-drawer-btn free ${draft.is_free ? 'on' : ''}" data-drawer-free="true">
+              ${ic('unlock', 14)} 免费畅听
+            </button>
+            <button type="button" class="access-drawer-btn vip ${!draft.is_free ? 'on' : ''}" data-drawer-free="false">
+              ${ic('crown', 14)} 会员专享 VIP
+            </button>
+          </div>
+        </div>
+
         <div class="toggle-bar">
           <div class="toggle-card">
             <span>立即上架</span>
@@ -2668,10 +3044,6 @@ function openTrackDrawer(existing) {
           <div class="toggle-card">
             <span>今日精选</span>
             <button type="button" class="switch ${draft.is_featured ? 'on' : ''}" id="sw-feat" aria-label="精选开关"></button>
-          </div>
-          <div class="toggle-card">
-            <span>VIP 专享</span>
-            <button type="button" class="switch ${draft.is_member_only ? 'on' : ''}" id="sw-vip" aria-label="VIP 开关"></button>
           </div>
         </div>
       </div>
@@ -2833,7 +3205,20 @@ function openTrackDrawer(existing) {
   };
   bindToggle('#sw-pub', 'is_published');
   bindToggle('#sw-feat', 'is_featured');
-  bindToggle('#sw-vip', 'is_member_only');
+
+  $$('[data-drawer-free]', $('#f-access-seg')).forEach((btn) => {
+    btn.onclick = () => {
+      draft.is_free = btn.dataset.drawerFree === 'true';
+      draft.is_member_only = !draft.is_free;
+      $$('[data-drawer-free]', $('#f-access-seg')).forEach((b) => {
+        b.classList.toggle('on', (b.dataset.drawerFree === 'true') === draft.is_free);
+      });
+      const hint = $('#f-access-hint');
+      if (hint) {
+        hint.textContent = draft.is_free ? '所有用户免费听全曲' : '非会员试听后引导开通会员';
+      }
+    };
+  });
 
   wireDropzone('#dz-audio', '#up-audio', async (file) => {
     const statusEl = $('#st-audio');
@@ -3033,7 +3418,8 @@ function openTrackDrawer(existing) {
       tags: draft.tags,
       duration_sec: Math.max(0, Number.parseInt($('#f-dur').value, 10) || 0),
       sort_order: Number.parseInt($('#f-sort').value, 10) || 0,
-      is_member_only: draft.is_member_only,
+      is_free: draft.is_free,
+      is_member_only: !draft.is_free,
       is_featured: draft.is_featured,
       is_published: draft.is_published,
       status: draft.is_published ? 'published' : 'draft',
@@ -3048,12 +3434,26 @@ function openTrackDrawer(existing) {
     btn.disabled = true;
     btn.textContent = '保存中…';
     try {
-      const res = isEdit
+      let res = isEdit
         ? await supabase.from('tracks').update(payload).eq('id', existing.id).select().single()
         : await supabase.from('tracks').insert(payload).select().single();
+      let omittedIsFree = false;
+      if (res.error && isMissingSchemaError(res.error, 'is_free')) {
+        const { is_free: _ignored, ...fallbackPayload } = payload;
+        res = isEdit
+          ? await supabase.from('tracks').update(fallbackPayload).eq('id', existing.id).select().single()
+          : await supabase.from('tracks').insert(fallbackPayload).select().single();
+        omittedIsFree = true;
+      }
       if (res.error) throw res.error;
       closeDrawer();
-      toast(isEdit ? `《${title}》已更新并同步至线上` : `《${title}》已创建`);
+      toast(
+        omittedIsFree
+          ? `《${title}》已保存（数据库尚未迁移 tracks.is_free，已跳过该字段）`
+          : isEdit
+            ? `《${title}》已更新并同步至线上`
+            : `《${title}》已创建`,
+      );
       await fetchAllData();
     } catch (err) {
       toast(`保存失败：${err.message}`);
@@ -5503,6 +5903,831 @@ function openComboDrawer(existing) {
     toast(isEdit ? `推荐组合「${data.title}」已更新` : `推荐组合「${data.title}」已创建`);
     renderWorkspace();
   };
+}
+
+/* ---------------- 页面：会员与收费（app_settings.vip_membership + tracks.is_free） ---------------- */
+function renderVipView(el) {
+  const vip = parseVipMembershipSettings(state.vipSettings);
+  const totalTracks = state.tracks.length;
+  const freeTrackCount = state.tracks.filter((t) => isTrackFree(t)).length;
+  const vipTrackCount = totalTracks - freeTrackCount;
+
+  const kw = state.vipTrackSearch.trim().toLowerCase();
+  const filteredTracks = [...state.tracks]
+    .sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0))
+    .filter((t) => {
+      const free = isTrackFree(t);
+      if (state.vipTrackAccessFilter === 'free' && !free) return false;
+      if (state.vipTrackAccessFilter === 'vip' && free) return false;
+      if (kw) {
+        const hay = [t.title, t.artist, t.instrument, sceneNameById(t.scene_id)].join(' ').toLowerCase();
+        if (!hay.includes(kw)) return false;
+      }
+      return true;
+    });
+
+  const paidOrders = state.vipPayOrders.filter((o) =>
+    ['paid', 'success', 'succeeded'].includes(String(o.status || '').toLowerCase()),
+  );
+  const paidTotalFen = paidOrders.reduce((acc, o) => acc + (Number(o.amount_fen) || 0), 0);
+  const unusedCodesCount = state.vipRedeemCodes.filter((c) => !c.is_used).length;
+  const previewPresets = [0, 15, 30, 60];
+
+  el.innerHTML = `
+    <!-- Card A: 会员收费总开关与套餐定价 -->
+    <section class="card vip-card" id="vip-card-pricing">
+      <div class="card-h vip-card-head">
+        <div>
+          <h2>会员收费总开关与套餐定价</h2>
+          <div class="sub">自由调整小程序会员拦截开关、非会员免费试听秒数及三档套餐价格（支持 0.01 元起实测），保存后实时同步至小程序</div>
+        </div>
+        <div class="grow"></div>
+        <span class="pill ${vip.enabled ? 'coral' : ''}" id="vip-master-pill">${vip.enabled ? '收费拦截已开启' : '全站免费模式'}</span>
+      </div>
+
+      <div class="card-b vip-card-body">
+        <div class="vip-master-bar">
+          <div class="vip-master-toggle">
+            <button
+              type="button"
+              class="switch ${vip.enabled ? 'on' : ''}"
+              id="vip-enabled-switch"
+              role="switch"
+              aria-checked="${vip.enabled ? 'true' : 'false'}"
+              aria-label="启用小程序会员收费拦截"
+            ></button>
+            <div>
+              <div class="vip-master-title">启用小程序会员收费拦截</div>
+              <div class="muted" style="font-size:12px" id="vip-enabled-desc">
+                ${
+                  vip.enabled
+                    ? '非会员播放标记为「会员专享 VIP」的歌曲时，将按下方试听秒数拦截并弹出会员开通窗'
+                    : '已关闭会员拦截：所有曲目对全站用户临时免费畅听，保留下方套餐配置'
+                }
+              </div>
+            </div>
+          </div>
+
+          <div class="vip-preview-sec-box">
+            <div class="vip-preview-sec-head">
+              <label for="vip-preview-sec">非会员免费试听时长（秒）</label>
+              <div class="vip-sec-presets" role="group" aria-label="快捷试听秒数">
+                ${previewPresets
+                  .map(
+                    (sec) =>
+                      `<button type="button" class="reverb-preset-btn ${vip.free_preview_seconds === sec ? 'on' : ''}" data-vip-sec-preset="${sec}">${sec === 0 ? '0s 立即弹窗' : `${sec}s`}</button>`,
+                  )
+                  .join('')}
+              </div>
+            </div>
+            <div class="vip-preview-sec-input-row">
+              <div class="ducking-num-box">
+                <input
+                  type="number"
+                  id="vip-preview-sec"
+                  min="0"
+                  max="120"
+                  step="1"
+                  value="${vip.free_preview_seconds}"
+                  aria-label="非会员免费试听时长（秒）"
+                />
+                <span>秒</span>
+              </div>
+              <span class="muted" style="font-size:12px">范围 0–120 秒（默认 15 秒，0 表示点击即弹会员窗）</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="vip-plan-grid">
+          ${vip.plans
+            .map(
+              (plan) => `
+            <div class="vip-plan-card ${plan.enabled ? '' : 'is-off'}" data-plan-card="${esc(plan.id)}">
+              <div class="vip-plan-top">
+                <div class="vip-plan-id-wrap">
+                  <span class="pill dark">${esc(plan.id)}</span>
+                  <span class="vip-plan-live-price num" data-plan-preview="${esc(plan.id)}">
+                    <b>${fmtYuan(plan.price_fen)}</b>
+                    ${plan.original_price_fen > plan.price_fen ? `<s>${fmtYuan(plan.original_price_fen)}</s>` : ''}
+                    <small>/ ${plan.duration_days} 天</small>
+                  </span>
+                </div>
+                <label class="vip-plan-enable-wrap">
+                  <span>上架</span>
+                  <button
+                    type="button"
+                    class="switch ${plan.enabled ? 'on' : ''}"
+                    data-plan-enabled="${esc(plan.id)}"
+                    role="switch"
+                    aria-checked="${plan.enabled ? 'true' : 'false'}"
+                    aria-label="是否上架${esc(plan.name)}"
+                  ></button>
+                </label>
+              </div>
+
+              <div class="vip-plan-fields">
+                <div class="form-row">
+                  <label>套餐名称</label>
+                  <input type="text" data-plan-field="name" data-plan-id="${esc(plan.id)}" value="${esc(plan.name)}" placeholder="例如：月度会员" />
+                </div>
+
+                <div class="form-grid-2">
+                  <div class="form-row">
+                    <label>
+                      <span>收费价格（元）</span>
+                      <span class="muted num" data-plan-fen-hint="${esc(plan.id)}">${plan.price_fen} 分${plan.price_fen === 1 ? ' · 1分测试' : ''}</span>
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0.01"
+                      data-plan-field="price_yuan"
+                      data-plan-id="${esc(plan.id)}"
+                      value="${fenToYuanStr(plan.price_fen)}"
+                      placeholder="19.90"
+                    />
+                  </div>
+                  <div class="form-row">
+                    <label>划线原价（元）</label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      data-plan-field="original_price_yuan"
+                      data-plan-id="${esc(plan.id)}"
+                      value="${fenToYuanStr(plan.original_price_fen)}"
+                      placeholder="29.90"
+                    />
+                  </div>
+                </div>
+
+                <div class="form-grid-2">
+                  <div class="form-row">
+                    <label>有效天数</label>
+                    <input
+                      type="number"
+                      step="1"
+                      min="1"
+                      data-plan-field="duration_days"
+                      data-plan-id="${esc(plan.id)}"
+                      value="${plan.duration_days}"
+                    />
+                  </div>
+                  <div class="form-row">
+                    <label>推荐角标</label>
+                    <input
+                      type="text"
+                      data-plan-field="badge"
+                      data-plan-id="${esc(plan.id)}"
+                      value="${esc(plan.badge)}"
+                      placeholder="如：超值推荐"
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+          `,
+            )
+            .join('')}
+        </div>
+
+        <div class="vip-ios-guide-box">
+          <div class="form-grid-2">
+            <div class="form-row">
+              <label for="vip-ios-title">iOS 端合规指引标题</label>
+              <input type="text" id="vip-ios-title" value="${esc(vip.ios_guide_title)}" placeholder="iOS 端会员开通指引" />
+            </div>
+            <div class="form-row" style="justify-content:flex-end">
+              <div class="muted" style="font-size:12px;line-height:1.55">
+                符合微信小程序 iOS 虚拟支付规范：iOS 用户端自动隐藏直接微信支付入口，引导通过下方生成的激活码解锁。
+              </div>
+            </div>
+          </div>
+          <div class="form-row" style="margin-top:10px">
+            <label for="vip-ios-text">iOS 端合规指引文案</label>
+            <textarea id="vip-ios-text" rows="2" placeholder="由于微信平台运营规范，iOS 端小程序暂不支持直接支付虚拟会员…">${esc(vip.ios_guide_text)}</textarea>
+          </div>
+        </div>
+
+        <div class="vip-save-bar">
+          <div class="muted num" style="font-size:12px" id="vip-updated-at">
+            ${
+              state.vipSettingsUpdatedAt
+                ? `最近保存：${esc(fmtDateTime(state.vipSettingsUpdatedAt))} · 配置键 app_settings.vip_membership`
+                : '尚未保存自定义价格（当前展示默认推荐方案）· 配置键 app_settings.vip_membership'
+            }
+          </div>
+          <button type="button" class="btn primary" id="btn-save-vip-settings">${ic('check', 15)} 保存会员价格与规则</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Card B: 曲库免费 / 会员专享快捷勾选 -->
+    <section class="card vip-card mt" id="vip-card-tracks">
+      <div class="card-h vip-card-head">
+        <div>
+          <h2>曲库免费 / 会员专享快捷勾选</h2>
+          <div class="sub">哪首歌免费、哪首歌仅限会员，一键点击即刻写入线上 <code>tracks.is_free</code></div>
+        </div>
+        <div class="grow"></div>
+        <span class="pill sky num">当前共 ${totalTracks} 首歌曲：免费 ${freeTrackCount} 首 · 会员专享 ${vipTrackCount} 首</span>
+      </div>
+
+      <div class="card-b">
+        <div class="toolbar">
+          <label class="field">
+            ${ic('search', 15)}
+            <input type="text" id="vip-trk-search" value="${esc(state.vipTrackSearch)}" placeholder="搜索歌名、歌手、场景…" />
+          </label>
+          <div class="seg" role="tablist" aria-label="按收费权限筛选">
+            <button type="button" class="${state.vipTrackAccessFilter === 'all' ? 'on' : ''}" data-vip-trk-filter="all">全部 (${totalTracks})</button>
+            <button type="button" class="${state.vipTrackAccessFilter === 'free' ? 'on' : ''}" data-vip-trk-filter="free">免费畅听 (${freeTrackCount})</button>
+            <button type="button" class="${state.vipTrackAccessFilter === 'vip' ? 'on' : ''}" data-vip-trk-filter="vip">会员专享 VIP (${vipTrackCount})</button>
+          </div>
+          <div class="grow"></div>
+          ${
+            vipTrackCount > 0
+              ? `<button type="button" class="btn sm" id="btn-vip-all-free">${ic('unlock', 13)} 一键全部设为免费</button>`
+              : ''
+          }
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>歌曲</th>
+                <th>创作者 / 场景</th>
+                <th>时长 / 上架</th>
+                <th>收费权限（点击即时生效）</th>
+                <th class="r">详情</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${
+                filteredTracks.length
+                  ? filteredTracks
+                      .map((t) => {
+                        const isPub = t.is_published !== false && t.status === 'published';
+                        return `
+                          <tr>
+                            <td>
+                              <div class="cell-media">
+                                ${renderThumb(t.cover_url, t.title, sceneColorById(t.scene_id))}
+                                <div>
+                                  <b>${esc(t.title)}</b>
+                                  <small>${esc(t.subtitle || t.instrument || '—')}</small>
+                                </div>
+                              </div>
+                            </td>
+                            <td>
+                              <div style="font-weight:500">${esc(t.artist || '—')}</div>
+                              <div class="muted" style="font-size:12px">${esc(sceneNameById(t.scene_id))}</div>
+                            </td>
+                            <td>
+                              <div class="badges">
+                                <span class="num muted" style="font-size:12.5px">${fmtTime(t.duration_sec)}</span>
+                                <span class="pill ${isPub ? 'good' : ''}">${isPub ? '已上架' : '已下架'}</span>
+                              </div>
+                            </td>
+                            <td>
+                              ${renderAccessTogglePillHtml(t, false)}
+                            </td>
+                            <td class="r">
+                              <button type="button" class="btn ghost sm" data-vip-edit-track="${esc(t.id)}">${ic('edit', 13)} 编辑</button>
+                            </td>
+                          </tr>
+                        `;
+                      })
+                      .join('')
+                  : '<tr><td colspan="5"><div class="empty"><b>没有符合条件的歌曲</b>试试清除搜索词或切换筛选标签</div></td></tr>'
+              }
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- Card C: 会员激活码生成与微信支付订单记录 -->
+    <section class="card vip-card mt" id="vip-card-codes-orders">
+      <div class="card-h vip-card-head">
+        <div>
+          <h2>会员激活码生成与微信支付订单记录</h2>
+          <div class="sub">为 iOS 端用户或客服渠道批量生成会员激活码，并实时查看小程序微信支付订单明细</div>
+        </div>
+        <div class="grow"></div>
+        <button type="button" class="btn sm" id="btn-vip-refresh-records" ${state.vipLoadingRecords ? 'disabled' : ''}>
+          ${ic('refresh', 13)} ${state.vipLoadingRecords ? '加载中…' : '刷新记录'}
+        </button>
+      </div>
+
+      <div class="card-b vip-records-stack">
+        <!-- C1: 会员激活码 -->
+        <div class="vip-subpanel">
+          <div class="vip-subpanel-head">
+            <div>
+              <h3>会员激活码（iOS 端合规开通 / 客服发放）</h3>
+              <span class="muted" style="font-size:12px">
+                共 ${state.vipRedeemCodes.length} 个最近记录 · 待核销 <b>${unusedCodesCount}</b> 个
+              </span>
+            </div>
+          </div>
+
+          <div class="vip-code-gen-bar">
+            <label class="field">
+              <span class="muted">套餐</span>
+              <select id="vip-gen-plan">
+                ${vip.plans
+                  .map(
+                    (p) =>
+                      `<option value="${esc(p.id)}">${esc(p.name)}（${p.duration_days} 天）</option>`,
+                  )
+                  .join('')}
+              </select>
+            </label>
+            <label class="field">
+              <span class="muted">数量</span>
+              <select id="vip-gen-qty">
+                <option value="1">1 个</option>
+                <option value="5" selected>5 个</option>
+                <option value="10">10 个</option>
+              </select>
+            </label>
+            <label class="field vip-note-field">
+              <span class="muted">备注</span>
+              <input type="text" id="vip-gen-note" placeholder="选填，如：iOS 客服发放 / 活动赠卡" />
+            </label>
+            <button type="button" class="btn primary" id="btn-gen-vip-codes">${ic('plus', 14)} 批量生成激活码</button>
+          </div>
+
+          ${
+            state.vipLastGeneratedCodes.length
+              ? `
+            <div class="vip-fresh-codes">
+              <div class="vip-fresh-codes-head">
+                <b>刚刚生成的 ${state.vipLastGeneratedCodes.length} 个激活码（点击即可复制）</b>
+                <button type="button" class="btn sm primary" id="btn-copy-all-fresh-codes">${ic('copy', 13)} 一键复制全部</button>
+              </div>
+              <div class="vip-fresh-codes-list">
+                ${state.vipLastGeneratedCodes
+                  .map(
+                    (code) =>
+                      `<button type="button" class="vip-code-chip" data-copy-code="${esc(code)}" title="点击复制">${esc(code)} ${ic('copy', 12)}</button>`,
+                  )
+                  .join('')}
+              </div>
+            </div>
+          `
+              : ''
+          }
+
+          ${
+            state.vipRedeemCodesError
+              ? `<div class="auth-alert warn" style="margin:0">${esc(state.vipRedeemCodesError)}</div>`
+              : !state.vipRedeemCodesLoaded && state.vipLoadingRecords
+                ? '<div class="muted" style="padding:18px 4px;font-size:13px">正在拉取激活码记录…</div>'
+                : state.vipRedeemCodes.length
+                  ? `
+                <div class="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>激活码</th>
+                        <th>对应套餐 / 天数</th>
+                        <th>状态</th>
+                        <th>核销信息</th>
+                        <th>备注</th>
+                        <th>创建时间</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      ${state.vipRedeemCodes
+                        .map(
+                          (c) => `
+                        <tr>
+                          <td>
+                            <div class="vip-code-cell">
+                              <code class="vip-code-mono">${esc(c.code)}</code>
+                              <button type="button" class="btn ghost sm" data-copy-code="${esc(c.code)}" title="复制激活码">${ic('copy', 13)} 复制</button>
+                            </div>
+                          </td>
+                          <td>
+                            <b>${esc(c.plan_name || c.plan_id || '—')}</b>
+                            <span class="muted num" style="font-size:12px"> · ${Number(c.duration_days) || 0} 天</span>
+                          </td>
+                          <td>
+                            <span class="pill ${c.is_used ? '' : 'good'}">${c.is_used ? '已核销' : '未使用'}</span>
+                          </td>
+                          <td class="muted" style="font-size:12px">
+                            ${
+                              c.is_used
+                                ? `<div title="${esc(c.used_by_subject || '')}">${esc(maskOpenId(c.used_by_subject))}</div><div>${esc(fmtDateTime(c.used_at))}</div>`
+                                : '—'
+                            }
+                          </td>
+                          <td class="muted" style="font-size:12.5px">${esc(c.note || '—')}</td>
+                          <td class="num muted" style="font-size:12px">${esc(fmtDateTime(c.created_at))}</td>
+                        </tr>
+                      `,
+                        )
+                        .join('')}
+                    </tbody>
+                  </table>
+                </div>
+              `
+                  : '<div class="empty" style="padding:28px 16px"><b>暂无激活码记录</b>选择套餐与数量后点击「批量生成激活码」即可生成</div>'
+          }
+        </div>
+
+        <!-- C2: 微信支付订单记录 -->
+        <div class="vip-subpanel">
+          <div class="vip-subpanel-head">
+            <div>
+              <h3>微信支付订单记录（public.wx_pay_orders）</h3>
+              <span class="muted num" style="font-size:12px">
+                最近 ${state.vipPayOrders.length} 笔订单 · 已支付 <b>${paidOrders.length}</b> 笔 · 实收合计 <b>${fmtYuan(paidTotalFen)}</b>
+              </span>
+            </div>
+          </div>
+
+          ${
+            state.vipPayOrdersError
+              ? `<div class="auth-alert warn" style="margin:0">${esc(state.vipPayOrdersError)}</div>`
+              : !state.vipPayOrdersLoaded && state.vipLoadingRecords
+                ? '<div class="muted" style="padding:18px 4px;font-size:13px">正在拉取微信支付订单…</div>'
+                : state.vipPayOrders.length
+                  ? `
+                <div class="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>商户订单号</th>
+                        <th>微信用户</th>
+                        <th>套餐</th>
+                        <th>支付金额</th>
+                        <th>状态</th>
+                        <th>支付时间</th>
+                        <th>创建时间</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      ${state.vipPayOrders
+                        .map((o) => {
+                          const st = wxPayOrderStatusMeta(o.status);
+                          return `
+                            <tr>
+                              <td><code class="vip-code-mono">${esc(o.out_trade_no || '—')}</code></td>
+                              <td class="muted" style="font-size:12px" title="${esc(o.wx_openid || '')}">${esc(maskOpenId(o.wx_openid))}</td>
+                              <td><b>${esc(o.plan_name || '—')}</b></td>
+                              <td class="num" style="font-weight:600">${fmtYuan(o.amount_fen)}</td>
+                              <td><span class="pill ${st.cls}">${esc(st.label)}</span></td>
+                              <td class="num muted" style="font-size:12px">${esc(fmtDateTime(o.paid_at))}</td>
+                              <td class="num muted" style="font-size:12px">${esc(fmtDateTime(o.created_at))}</td>
+                            </tr>
+                          `;
+                        })
+                        .join('')}
+                    </tbody>
+                  </table>
+                </div>
+              `
+                  : '<div class="empty" style="padding:28px 16px"><b>暂无微信支付订单</b>用户在安卓/鸿蒙端小程序完成会员支付后，订单将自动同步至此</div>'
+          }
+        </div>
+      </div>
+    </section>
+  `;
+
+  // ---------- Card A interactions ----------
+  const draftVip = parseVipMembershipSettings(state.vipSettings);
+  const enabledSw = $('#vip-enabled-switch', el);
+  const masterPill = $('#vip-master-pill', el);
+  const enabledDesc = $('#vip-enabled-desc', el);
+  const previewSecInput = $('#vip-preview-sec', el);
+  const secPresetBtns = $$('[data-vip-sec-preset]', el);
+
+  const syncMasterUi = () => {
+    if (enabledSw) {
+      enabledSw.classList.toggle('on', draftVip.enabled);
+      enabledSw.setAttribute('aria-checked', draftVip.enabled ? 'true' : 'false');
+    }
+    if (masterPill) {
+      masterPill.textContent = draftVip.enabled ? '收费拦截已开启' : '全站免费模式';
+      masterPill.className = `pill ${draftVip.enabled ? 'coral' : ''}`;
+    }
+    if (enabledDesc) {
+      enabledDesc.textContent = draftVip.enabled
+        ? '非会员播放标记为「会员专享 VIP」的歌曲时，将按下方试听秒数拦截并弹出会员开通窗'
+        : '已关闭会员拦截：所有曲目对全站用户临时免费畅听，保留下方套餐配置';
+    }
+  };
+
+  if (enabledSw) {
+    enabledSw.onclick = () => {
+      draftVip.enabled = !draftVip.enabled;
+      syncMasterUi();
+    };
+  }
+
+  const syncPreviewSecUi = (val, syncInput = true) => {
+    const num = Number(val);
+    const clamped = Number.isFinite(num) ? Math.max(0, Math.min(120, Math.round(num))) : draftVip.free_preview_seconds;
+    draftVip.free_preview_seconds = clamped;
+    if (previewSecInput && syncInput) previewSecInput.value = String(clamped);
+    secPresetBtns.forEach((b) => {
+      b.classList.toggle('on', Number(b.dataset.vipSecPreset) === clamped);
+    });
+  };
+
+  if (previewSecInput) {
+    previewSecInput.oninput = () => {
+      if (previewSecInput.value === '') return;
+      syncPreviewSecUi(previewSecInput.value, false);
+    };
+    previewSecInput.onchange = () => syncPreviewSecUi(previewSecInput.value, true);
+    previewSecInput.onblur = () => syncPreviewSecUi(previewSecInput.value, true);
+  }
+  secPresetBtns.forEach((btn) => {
+    btn.onclick = () => syncPreviewSecUi(Number(btn.dataset.vipSecPreset), true);
+  });
+
+  const refreshPlanLivePreview = (planId) => {
+    const card = $(`[data-plan-card="${planId}"]`, el);
+    if (!card) return;
+    const priceInput = $(`[data-plan-field="price_yuan"][data-plan-id="${planId}"]`, card);
+    const origInput = $(`[data-plan-field="original_price_yuan"][data-plan-id="${planId}"]`, card);
+    const daysInput = $(`[data-plan-field="duration_days"][data-plan-id="${planId}"]`, card);
+    const previewEl = $(`[data-plan-preview="${planId}"]`, card);
+    const fenHintEl = $(`[data-plan-fen-hint="${planId}"]`, card);
+
+    const priceFen = yuanInputToFen(priceInput?.value, { minFen: 1, allowZero: false });
+    const origFen = yuanInputToFen(origInput?.value, { minFen: 0, allowZero: true }) ?? 0;
+    const days = Math.max(1, Math.round(Number(daysInput?.value) || 1));
+
+    if (fenHintEl) {
+      fenHintEl.textContent =
+        priceFen !== null ? `${priceFen} 分${priceFen === 1 ? ' · 1分测试' : ''}` : '请输入 ≥ 0.01 元';
+    }
+    if (previewEl && priceFen !== null) {
+      previewEl.innerHTML = `<b>${fmtYuan(priceFen)}</b>${origFen > priceFen ? ` <s>${fmtYuan(origFen)}</s>` : ''} <small>/ ${days} 天</small>`;
+    }
+  };
+
+  $$('[data-plan-enabled]', el).forEach((sw) => {
+    sw.onclick = () => {
+      const planId = sw.dataset.planEnabled;
+      const plan = draftVip.plans.find((p) => p.id === planId);
+      if (!plan) return;
+      plan.enabled = !plan.enabled;
+      sw.classList.toggle('on', plan.enabled);
+      sw.setAttribute('aria-checked', plan.enabled ? 'true' : 'false');
+      const card = $(`[data-plan-card="${planId}"]`, el);
+      if (card) card.classList.toggle('is-off', !plan.enabled);
+    };
+  });
+
+  $$('[data-plan-field]', el).forEach((input) => {
+    input.addEventListener('input', () => {
+      refreshPlanLivePreview(input.dataset.planId);
+    });
+  });
+
+  const saveVipBtn = $('#btn-save-vip-settings', el);
+  if (saveVipBtn) {
+    saveVipBtn.onclick = async () => {
+      const secVal = Number(previewSecInput?.value);
+      const freePreviewSeconds = Number.isFinite(secVal) ? Math.max(0, Math.min(120, Math.round(secVal))) : 15;
+      const nextPlans = [];
+      for (const basePlan of draftVip.plans) {
+        const card = $(`[data-plan-card="${basePlan.id}"]`, el);
+        const name = $(`[data-plan-field="name"][data-plan-id="${basePlan.id}"]`, card)?.value.trim() || basePlan.name;
+        const priceFen = yuanInputToFen(
+          $(`[data-plan-field="price_yuan"][data-plan-id="${basePlan.id}"]`, card)?.value,
+          { minFen: 1, allowZero: false },
+        );
+        if (priceFen === null) {
+          toast(`套餐「${name}」收费价格无效，请输入不低于 0.01 元的金额`);
+          $(`[data-plan-field="price_yuan"][data-plan-id="${basePlan.id}"]`, card)?.focus();
+          return;
+        }
+        const origFen = yuanInputToFen(
+          $(`[data-plan-field="original_price_yuan"][data-plan-id="${basePlan.id}"]`, card)?.value,
+          { minFen: 0, allowZero: true },
+        );
+        if (origFen === null) {
+          toast(`套餐「${name}」划线原价无效，请输入有效金额`);
+          $(`[data-plan-field="original_price_yuan"][data-plan-id="${basePlan.id}"]`, card)?.focus();
+          return;
+        }
+        const rawDays = Number($(`[data-plan-field="duration_days"][data-plan-id="${basePlan.id}"]`, card)?.value);
+        if (!Number.isFinite(rawDays) || Math.round(rawDays) < 1) {
+          toast(`套餐「${name}」有效天数必须为大于等于 1 的整数`);
+          $(`[data-plan-field="duration_days"][data-plan-id="${basePlan.id}"]`, card)?.focus();
+          return;
+        }
+        const badge = $(`[data-plan-field="badge"][data-plan-id="${basePlan.id}"]`, card)?.value.trim() || '';
+        nextPlans.push({
+          id: basePlan.id,
+          name,
+          price_fen: priceFen,
+          original_price_fen: origFen,
+          duration_days: Math.round(rawDays),
+          badge,
+          enabled: Boolean(basePlan.enabled),
+        });
+      }
+
+      const iosGuideTitle =
+        $('#vip-ios-title', el)?.value.trim() || DEFAULT_VIP_MEMBERSHIP_SETTINGS.ios_guide_title;
+      const iosGuideText =
+        $('#vip-ios-text', el)?.value.trim() || DEFAULT_VIP_MEMBERSHIP_SETTINGS.ios_guide_text;
+
+      const nextValue = {
+        enabled: Boolean(draftVip.enabled),
+        free_preview_seconds: freePreviewSeconds,
+        plans: nextPlans,
+        ios_guide_title: iosGuideTitle,
+        ios_guide_text: iosGuideText,
+      };
+
+      saveVipBtn.disabled = true;
+      saveVipBtn.textContent = '保存中…';
+      try {
+        const nowIso = new Date().toISOString();
+        const { data, error } = await supabase
+          .from('app_settings')
+          .upsert(
+            {
+              key: 'vip_membership',
+              value: nextValue,
+              updated_at: nowIso,
+            },
+            { onConflict: 'key' },
+          )
+          .select('key, value, updated_at')
+          .single();
+        if (error) {
+          toast(`保存会员配置失败：${error.message}`);
+          return;
+        }
+        state.vipSettings = parseVipMembershipSettings(data?.value || nextValue);
+        state.vipSettingsUpdatedAt = data?.updated_at || nowIso;
+        toast('会员价格与收费规则已保存并实时同步');
+        renderWorkspace();
+      } catch (err) {
+        toast(`保存会员配置失败：${err?.message || err}`);
+      } finally {
+        if (saveVipBtn.isConnected) {
+          saveVipBtn.disabled = false;
+          saveVipBtn.innerHTML = `${ic('check', 15)} 保存会员价格与规则`;
+        }
+      }
+    };
+  }
+
+  // ---------- Card B interactions ----------
+  const vipSearch = $('#vip-trk-search', el);
+  if (vipSearch) {
+    vipSearch.oninput = (e) => {
+      state.vipTrackSearch = e.target.value;
+      renderVipView(el);
+      const input = $('#vip-trk-search', el);
+      if (input) {
+        input.focus();
+        input.setSelectionRange(input.value.length, input.value.length);
+      }
+    };
+  }
+
+  $$('[data-vip-trk-filter]', el).forEach((btn) => {
+    btn.onclick = () => {
+      state.vipTrackAccessFilter = btn.dataset.vipTrkFilter;
+      renderVipView(el);
+    };
+  });
+
+  $$('[data-set-track-free]', el).forEach((btn) => {
+    btn.onclick = () => {
+      const id = btn.dataset.setTrackFree;
+      const nextIsFree = btn.dataset.freeVal === 'true';
+      toggleTrackFreeStatus(id, nextIsFree, btn);
+    };
+  });
+
+  $$('[data-vip-edit-track]', el).forEach((btn) => {
+    btn.onclick = () => {
+      const track = state.tracks.find((item) => item.id === btn.dataset.vipEditTrack);
+      if (track) openTrackDrawer(track);
+    };
+  });
+
+  const allFreeBtn = $('#btn-vip-all-free', el);
+  if (allFreeBtn) {
+    allFreeBtn.onclick = () => {
+      const lockedIds = state.tracks.filter((t) => !isTrackFree(t)).map((t) => t.id);
+      if (!lockedIds.length) return;
+      openConfirm({
+        title: `将全部 ${lockedIds.length} 首 VIP 歌曲恢复为免费畅听？`,
+        message: '执行后所有曲目都将标记为「免费畅听」，小程序用户可直接听全曲。',
+        confirmLabel: '确认全部设为免费',
+        danger: false,
+        onConfirm: async () => {
+          const { error } = await supabase
+            .from('tracks')
+            .update({ is_free: true, is_member_only: false })
+            .in('id', lockedIds);
+          if (error) throw error;
+          state.tracks.forEach((t) => {
+            if (lockedIds.includes(t.id)) {
+              t.is_free = true;
+              t.is_member_only = false;
+            }
+          });
+          toast(`已将 ${lockedIds.length} 首歌曲全部设为免费畅听`);
+          renderWorkspace();
+        },
+      });
+    };
+  }
+
+  // ---------- Card C interactions ----------
+  const refreshRecordsBtn = $('#btn-vip-refresh-records', el);
+  if (refreshRecordsBtn) {
+    refreshRecordsBtn.onclick = async () => {
+      await fetchVipRecords(true, true);
+      toast('已刷新激活码与订单记录');
+    };
+  }
+
+  const genBtn = $('#btn-gen-vip-codes', el);
+  if (genBtn) {
+    genBtn.onclick = async () => {
+      const planId = $('#vip-gen-plan', el)?.value || 'monthly';
+      const qty = Math.max(1, Math.min(20, Number.parseInt($('#vip-gen-qty', el)?.value, 10) || 1));
+      const note = $('#vip-gen-note', el)?.value.trim() || '';
+      const plan =
+        vip.plans.find((p) => p.id === planId) ||
+        DEFAULT_VIP_MEMBERSHIP_SETTINGS.plans.find((p) => p.id === planId) ||
+        vip.plans[0];
+
+      const codeSet = new Set();
+      while (codeSet.size < qty) {
+        codeSet.add(generateRedeemCode());
+      }
+      const codes = Array.from(codeSet);
+      const rows = codes.map((code) => ({
+        code,
+        plan_id: plan.id,
+        plan_name: plan.name,
+        duration_days: plan.duration_days,
+        note,
+      }));
+
+      genBtn.disabled = true;
+      genBtn.textContent = '生成中…';
+      try {
+        const { data, error } = await supabase.from('vip_redeem_codes').insert(rows).select('*');
+        if (error) {
+          if (isMissingSchemaError(error)) {
+            toast('生成失败：请先在 Supabase 执行 0012_vip_membership_wxpay.sql 迁移创建 vip_redeem_codes 表');
+          } else {
+            toast(`生成激活码失败：${error.message}`);
+          }
+          return;
+        }
+        state.vipLastGeneratedCodes = (data || rows).map((r) => r.code);
+        state.vipRedeemCodes = [...(data || []), ...state.vipRedeemCodes];
+        state.vipRedeemCodesError = null;
+        toast(`已成功生成 ${state.vipLastGeneratedCodes.length} 个「${plan.name}」激活码`);
+        renderVipView(el);
+      } catch (err) {
+        toast(`生成激活码失败：${err?.message || err}`);
+      } finally {
+        if (genBtn.isConnected) {
+          genBtn.disabled = false;
+          genBtn.innerHTML = `${ic('plus', 14)} 批量生成激活码`;
+        }
+      }
+    };
+  }
+
+  $$('[data-copy-code]', el).forEach((btn) => {
+    btn.onclick = () => {
+      const code = btn.dataset.copyCode;
+      if (code) copyTextToClipboard(code, `激活码 ${code} 已复制`);
+    };
+  });
+
+  const copyAllBtn = $('#btn-copy-all-fresh-codes', el);
+  if (copyAllBtn) {
+    copyAllBtn.onclick = () => {
+      if (!state.vipLastGeneratedCodes.length) return;
+      copyTextToClipboard(
+        state.vipLastGeneratedCodes.join('\n'),
+        `已复制全部 ${state.vipLastGeneratedCodes.length} 个新激活码`,
+      );
+    };
+  }
 }
 
 function renderDiaryView(el) {
