@@ -10,6 +10,8 @@ const MULTIPART_MAX_ATTEMPTS = 3;
 const OSS_ALLOWED_FOLDERS = new Set(['tracks', 'covers', 'videos', 'playlists', 'onboarding', 'ambient']);
 const PRESET_TAGS = ['治愈', '放松', '助眠', '专注', '安静', '宁静'];
 const DEFAULT_AMBIENT_DUCKING_REDUCE_PERCENT = 55;
+const DEFAULT_AUDIO_REVERB_ENABLED = true;
+const DEFAULT_AUDIO_REVERB_INTENSITY_PERCENT = 35;
 
 function parseDuckingReducePercent(raw, fallback = DEFAULT_AMBIENT_DUCKING_REDUCE_PERCENT) {
   const safeFallback = Math.max(0, Math.min(90, Math.round(fallback)));
@@ -19,6 +21,49 @@ function parseDuckingReducePercent(raw, fallback = DEFAULT_AMBIENT_DUCKING_REDUC
   const num = Number(value);
   if (!Number.isFinite(num)) return safeFallback;
   return Math.max(0, Math.min(90, Math.round(num)));
+}
+
+function parseReverbIntensityPercent(raw, fallback = DEFAULT_AUDIO_REVERB_INTENSITY_PERCENT) {
+  const safeFallback = Math.max(0, Math.min(100, Math.round(fallback)));
+  if (raw === null || raw === undefined || raw === '') return safeFallback;
+  const value = raw && typeof raw === 'object' ? raw.intensity_percent : raw;
+  if (value === null || value === undefined || value === '' || typeof value === 'boolean') return safeFallback;
+  const num = Number(value);
+  if (!Number.isFinite(num)) return safeFallback;
+  return Math.max(0, Math.min(100, Math.round(num)));
+}
+
+function parseReverbEnabled(raw, fallback = DEFAULT_AUDIO_REVERB_ENABLED) {
+  if (raw === null || raw === undefined) return Boolean(fallback);
+  const value = raw && typeof raw === 'object' ? raw.enabled : raw;
+  if (typeof value === 'boolean') return value;
+  return Boolean(fallback);
+}
+
+function describeReverbPreset(enabled, pct) {
+  const safePct = parseReverbIntensityPercent(pct);
+  let stage = '温润房间';
+  let feel = '温润空灵回响';
+  if (safePct <= 0) {
+    stage = '原声无混响';
+    feel = '原声无混响';
+  } else if (safePct <= 24) {
+    stage = '轻柔贴耳';
+    feel = '轻柔贴耳微混响';
+  } else if (safePct <= 50) {
+    stage = '温润房间';
+    feel = '温润空灵回响';
+  } else if (safePct <= 80) {
+    stage = '空谷回响';
+    feel = '空谷空间回响';
+  } else {
+    stage = '静谧大厅';
+    feel = '静谧大厅余韵';
+  }
+  const previewHtml = enabled
+    ? `当前混响强弱：<b>${safePct}%</b> · ${feel}（小程序与客户端实时读取，用户也可在播放器内微调）`
+    : `默认空间混响已关闭（保留预设强度 <b>${safePct}%</b> · ${stage}，开启后即生效；用户也可在播放器内手动开启）`;
+  return { stage, feel, previewHtml };
 }
 
 const ICONS = {
@@ -183,6 +228,9 @@ const state = {
   recommendedCombos: [],
   ambientDuckingReducePercent: DEFAULT_AMBIENT_DUCKING_REDUCE_PERCENT,
   ambientDuckingUpdatedAt: null,
+  audioReverbEnabled: DEFAULT_AUDIO_REVERB_ENABLED,
+  audioReverbIntensityPercent: DEFAULT_AUDIO_REVERB_INTENSITY_PERCENT,
+  audioReverbUpdatedAt: null,
   userMetrics: null,
   userMetricsError: null,
   // Filters
@@ -295,7 +343,7 @@ async function fetchAllData(showToastOnDone = false) {
       reportsRes,
       ambientRes,
       combosRes,
-      duckingRes,
+      appSettingsRes,
       metricsRes,
     ] = await Promise.all([
       supabase.from('tracks').select('*').order('sort_order', { ascending: true }).order('updated_at', { ascending: false }),
@@ -313,7 +361,7 @@ async function fetchAllData(showToastOnDone = false) {
       supabase.from('content_reports').select('*').order('created_at', { ascending: false }).limit(120),
       supabase.from('ambient_sounds').select('*').order('sort_order', { ascending: true }).order('id', { ascending: true }),
       supabase.from('recommended_combos').select('*').order('sort_order', { ascending: true }).order('id', { ascending: true }),
-      supabase.from('app_settings').select('key, value, updated_at').eq('key', 'ambient_ducking').maybeSingle(),
+      supabase.from('app_settings').select('key, value, updated_at').in('key', ['ambient_ducking', 'audio_reverb']),
       supabase.rpc('get_admin_user_metrics', { p_days: 14 }),
     ]);
 
@@ -338,9 +386,18 @@ async function fetchAllData(showToastOnDone = false) {
       state.reports = reportsRes.error ? [] : reportsRes.data || [];
       state.ambientSounds = ambientRes.error ? [] : ambientRes.data || [];
       state.recommendedCombos = combosRes.error ? [] : combosRes.data || [];
-      if (!duckingRes.error && duckingRes.data) {
-        state.ambientDuckingReducePercent = parseDuckingReducePercent(duckingRes.data.value);
-        state.ambientDuckingUpdatedAt = duckingRes.data.updated_at || null;
+      if (!appSettingsRes.error && Array.isArray(appSettingsRes.data)) {
+        const duckingRow = appSettingsRes.data.find((row) => row.key === 'ambient_ducking');
+        if (duckingRow) {
+          state.ambientDuckingReducePercent = parseDuckingReducePercent(duckingRow.value);
+          state.ambientDuckingUpdatedAt = duckingRow.updated_at || null;
+        }
+        const reverbRow = appSettingsRes.data.find((row) => row.key === 'audio_reverb');
+        if (reverbRow) {
+          state.audioReverbEnabled = parseReverbEnabled(reverbRow.value);
+          state.audioReverbIntensityPercent = parseReverbIntensityPercent(reverbRow.value);
+          state.audioReverbUpdatedAt = reverbRow.updated_at || null;
+        }
       }
       if (showToastOnDone) {
         toast(metricsRes.error ? '内容数据已刷新，用户统计暂不可用' : '已从 Supabase 同步最新线上数据');
@@ -2056,10 +2113,237 @@ function getFilteredTracks() {
   return list;
 }
 
+function renderReverbSettingsCardHtml(scope = 'tracks') {
+  const enabled = parseReverbEnabled(state.audioReverbEnabled);
+  const pct = parseReverbIntensityPercent(state.audioReverbIntensityPercent);
+  const dryPct = 100 - pct;
+  const info = describeReverbPreset(enabled, pct);
+  const presets = [
+    { val: 0, label: '0% 原声' },
+    { val: 35, label: '35% 推荐' },
+    { val: 65, label: '65% 空谷' },
+    { val: 100, label: '100% 大厅' },
+  ];
+
+  return `
+    <div class="card reverb-card ${enabled ? '' : 'is-disabled'}" id="${scope}-reverb-card">
+      <div class="card-h ducking-card-head">
+        <div>
+          <h2>空间混响音效设置（进度条控制混响强弱）</h2>
+          <div class="sub" id="${scope}-reverb-preview">${info.previewHtml}</div>
+        </div>
+        <div class="grow"></div>
+        <span class="pill sky">全局生效 · App / 小程序实时读取</span>
+      </div>
+      <div class="card-b reverb-card-body">
+        <div class="reverb-top-row">
+          <div class="reverb-toggle-wrap">
+            <button
+              type="button"
+              class="switch ${enabled ? 'on' : ''}"
+              id="${scope}-reverb-toggle"
+              role="switch"
+              aria-checked="${enabled ? 'true' : 'false'}"
+              aria-label="启用默认空间混响"
+            ></button>
+            <label for="${scope}-reverb-toggle" class="reverb-toggle-label">启用默认空间混响</label>
+            <span class="pill ${enabled ? 'good' : ''}" id="${scope}-reverb-status-pill">${enabled ? '已开启' : '已关闭'}</span>
+          </div>
+          <div class="reverb-presets" role="group" aria-label="快捷混响档位">
+            ${presets
+              .map(
+                (p) =>
+                  `<button type="button" class="reverb-preset-btn ${pct === p.val ? 'on' : ''}" data-reverb-preset="${p.val}">${p.label}</button>`,
+              )
+              .join('')}
+          </div>
+        </div>
+
+        <div class="ducking-controls">
+          <div class="ducking-slider-wrap">
+            <div class="reverb-scale">
+              <span>0%（原声无混响）</span>
+              <span>推荐 35%（温润房间）</span>
+              <span>65%（空谷回响）</span>
+              <span>100%（静谧大厅）</span>
+            </div>
+            <input
+              type="range"
+              id="${scope}-reverb-range"
+              class="ducking-range reverb-range"
+              min="0"
+              max="100"
+              step="1"
+              value="${pct}"
+              aria-label="空间混响强弱进度条"
+            />
+            <div class="reverb-meter" aria-hidden="true">
+              <div class="reverb-meter-wet" id="${scope}-reverb-meter-wet" style="width:${pct}%"></div>
+              <div class="reverb-meter-dry" id="${scope}-reverb-meter-dry" style="width:${dryPct}%"></div>
+              <span class="reverb-meter-tick" style="left:35%"></span>
+              <span class="reverb-meter-tick" style="left:65%"></span>
+            </div>
+            <div class="ducking-meter-legend">
+              <span>混响强弱 <b class="num" id="${scope}-reverb-wet-val">${pct}%</b> · <b id="${scope}-reverb-stage-val">${esc(info.stage)}</b></span>
+              <span>原声直达 <b class="num" id="${scope}-reverb-dry-val">${dryPct}%</b></span>
+            </div>
+          </div>
+
+          <div class="ducking-input-group">
+            <label for="${scope}-reverb-number">混响强弱</label>
+            <div class="ducking-num-box">
+              <input
+                type="number"
+                id="${scope}-reverb-number"
+                min="0"
+                max="100"
+                step="1"
+                value="${pct}"
+                aria-label="混响强弱百分比数值"
+              />
+              <span>%</span>
+            </div>
+          </div>
+
+          <div class="ducking-actions">
+            <button type="button" class="btn primary" id="${scope}-btn-save-reverb">${ic('check', 14)} 保存混响设置</button>
+            <div class="muted ducking-updated" id="${scope}-reverb-updated">
+              ${
+                state.audioReverbUpdatedAt
+                  ? `最近保存：${esc(fmtDateTime(state.audioReverbUpdatedAt))}`
+                  : '默认开启 · 推荐 35%'
+              }
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function bindReverbSettingsCard(el, scope = 'tracks') {
+  const card = $(`#${scope}-reverb-card`, el);
+  if (!card) return;
+  const toggleBtn = $(`#${scope}-reverb-toggle`, card);
+  const statusPill = $(`#${scope}-reverb-status-pill`, card);
+  const previewEl = $(`#${scope}-reverb-preview`, card);
+  const rangeEl = $(`#${scope}-reverb-range`, card);
+  const numberEl = $(`#${scope}-reverb-number`, card);
+  const wetBar = $(`#${scope}-reverb-meter-wet`, card);
+  const dryBar = $(`#${scope}-reverb-meter-dry`, card);
+  const wetVal = $(`#${scope}-reverb-wet-val`, card);
+  const dryVal = $(`#${scope}-reverb-dry-val`, card);
+  const stageVal = $(`#${scope}-reverb-stage-val`, card);
+  const saveBtn = $(`#${scope}-btn-save-reverb`, card);
+  const updatedEl = $(`#${scope}-reverb-updated`, card);
+  const presetBtns = $$('[data-reverb-preset]', card);
+
+  let pendingEnabled = parseReverbEnabled(state.audioReverbEnabled);
+  let pendingPct = parseReverbIntensityPercent(state.audioReverbIntensityPercent);
+
+  const syncUi = (nextEnabled, rawPct, syncNumberInput = true) => {
+    pendingEnabled = Boolean(nextEnabled);
+    pendingPct = parseReverbIntensityPercent(rawPct, pendingPct);
+    const dryPct = 100 - pendingPct;
+    const info = describeReverbPreset(pendingEnabled, pendingPct);
+
+    card.classList.toggle('is-disabled', !pendingEnabled);
+    if (toggleBtn) {
+      toggleBtn.classList.toggle('on', pendingEnabled);
+      toggleBtn.setAttribute('aria-checked', pendingEnabled ? 'true' : 'false');
+    }
+    if (statusPill) {
+      statusPill.textContent = pendingEnabled ? '已开启' : '已关闭';
+      statusPill.className = `pill ${pendingEnabled ? 'good' : ''}`;
+    }
+    if (previewEl) previewEl.innerHTML = info.previewHtml;
+    if (rangeEl) rangeEl.value = String(pendingPct);
+    if (numberEl && syncNumberInput) numberEl.value = String(pendingPct);
+    if (wetBar) wetBar.style.width = `${pendingPct}%`;
+    if (dryBar) dryBar.style.width = `${dryPct}%`;
+    if (wetVal) wetVal.textContent = `${pendingPct}%`;
+    if (dryVal) dryVal.textContent = `${dryPct}%`;
+    if (stageVal) stageVal.textContent = info.stage;
+    presetBtns.forEach((btn) => {
+      btn.classList.toggle('on', Number(btn.dataset.reverbPreset) === pendingPct);
+    });
+  };
+
+  if (toggleBtn) {
+    toggleBtn.onclick = () => syncUi(!pendingEnabled, pendingPct, true);
+  }
+  if (rangeEl) {
+    rangeEl.oninput = () => syncUi(pendingEnabled, rangeEl.value, true);
+  }
+  if (numberEl) {
+    numberEl.oninput = () => {
+      if (numberEl.value === '') return;
+      syncUi(pendingEnabled, numberEl.value, false);
+    };
+    numberEl.onchange = () => syncUi(pendingEnabled, numberEl.value, true);
+    numberEl.onblur = () => syncUi(pendingEnabled, numberEl.value, true);
+  }
+  presetBtns.forEach((btn) => {
+    btn.onclick = () => {
+      const targetVal = Number(btn.dataset.reverbPreset);
+      syncUi(targetVal > 0 ? true : pendingEnabled, targetVal, true);
+    };
+  });
+
+  if (saveBtn) {
+    saveBtn.onclick = async () => {
+      const nextEnabled = pendingEnabled;
+      const nextPct = parseReverbIntensityPercent(numberEl ? numberEl.value : pendingPct, pendingPct);
+      syncUi(nextEnabled, nextPct, true);
+      saveBtn.disabled = true;
+      saveBtn.textContent = '保存中…';
+      try {
+        const nowIso = new Date().toISOString();
+        const { data, error } = await supabase
+          .from('app_settings')
+          .upsert(
+            {
+              key: 'audio_reverb',
+              value: { enabled: nextEnabled, intensity_percent: nextPct },
+              updated_at: nowIso,
+            },
+            { onConflict: 'key' },
+          )
+          .select('key, value, updated_at')
+          .single();
+        if (error) {
+          toast(`保存混响设置失败：${error.message}`);
+          return;
+        }
+        state.audioReverbEnabled = parseReverbEnabled(data?.value, nextEnabled);
+        state.audioReverbIntensityPercent = parseReverbIntensityPercent(data?.value, nextPct);
+        state.audioReverbUpdatedAt = data?.updated_at || nowIso;
+        const savedInfo = describeReverbPreset(state.audioReverbEnabled, state.audioReverbIntensityPercent);
+        if (updatedEl) {
+          updatedEl.textContent = `最近保存：${fmtDateTime(state.audioReverbUpdatedAt)}`;
+        }
+        toast(
+          state.audioReverbEnabled
+            ? `混响设置已保存：强弱 ${state.audioReverbIntensityPercent}%（${savedInfo.stage}）`
+            : `混响设置已保存：已关闭默认空间混响（预设 ${state.audioReverbIntensityPercent}%）`,
+        );
+      } catch (err) {
+        toast(`保存混响设置失败：${err?.message || err}`);
+      } finally {
+        if (saveBtn.isConnected) {
+          saveBtn.disabled = false;
+          saveBtn.innerHTML = `${ic('check', 14)} 保存混响设置`;
+        }
+      }
+    };
+  }
+}
+
 function renderTracksView(el) {
   const list = getFilteredTracks();
 
   el.innerHTML = `
+    ${renderReverbSettingsCardHtml('tracks')}
     <div class="card">
       <div class="card-b">
         <div class="toolbar">
@@ -2184,6 +2468,8 @@ function renderTracksView(el) {
       </div>
     </div>
   `;
+
+  bindReverbSettingsCard(el, 'tracks');
 
   $('#trk-search').oninput = (e) => {
     state.trackSearch = e.target.value;
@@ -4075,6 +4361,8 @@ function renderAmbientView(el) {
       </div>
     </div>
 
+    ${renderReverbSettingsCardHtml('ambient')}
+
     <div class="toolbar">
       <div class="seg">
         <button type="button" class="${state.ambientCategory === 'all' ? 'on' : ''}" data-acat="all">全部 (${state.ambientSounds.length})</button>
@@ -4237,6 +4525,8 @@ function renderAmbientView(el) {
       }
     };
   }
+
+  bindReverbSettingsCard(el, 'ambient');
 
   $$('[data-acat]', el).forEach((btn) => {
     btn.onclick = () => {
