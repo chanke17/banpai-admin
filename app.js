@@ -9,6 +9,15 @@ const MULTIPART_CONCURRENCY = 3;
 const MULTIPART_MAX_ATTEMPTS = 3;
 const OSS_ALLOWED_FOLDERS = new Set(['tracks', 'covers', 'videos', 'playlists', 'onboarding', 'ambient']);
 const PRESET_TAGS = ['治愈', '放松', '助眠', '专注', '安静', '宁静'];
+const BUILTIN_SCENES = Object.freeze([
+  { id: 'rain', name: '细雨', theme_color: '#AFC3DA', sort_order: 1 },
+  { id: 'forest', name: '森林', theme_color: '#F2D29B', sort_order: 2 },
+  { id: 'sea', name: '海浪', theme_color: '#C9DED4', sort_order: 3 },
+  { id: 'night', name: '夏夜虫鸣', theme_color: '#B9AECF', sort_order: 4 },
+  { id: 'stream', name: '溪流', theme_color: '#A9BFA8', sort_order: 5 },
+  { id: 'fire', name: '篝火', theme_color: '#F4B89A', sort_order: 6 },
+]);
+const AUDIO_DURATION_TIMEOUT_MS = 4000;
 const DEFAULT_AMBIENT_DUCKING_REDUCE_PERCENT = 55;
 const DEFAULT_AUDIO_REVERB_ENABLED = true;
 const DEFAULT_AUDIO_REVERB_INTENSITY_PERCENT = 35;
@@ -712,8 +721,14 @@ class UploadCancelledError extends Error {
 
 function resolveContentType(file, fallbackType = 'application/octet-stream') {
   const rawType = typeof file?.type === 'string' ? file.type.split(';')[0].trim().toLowerCase() : '';
-  if (rawType && rawType !== 'application/octet-stream' && VALID_MIME_RE.test(rawType)) {
-    return rawType;
+  const normalizedRaw =
+    rawType === 'video/x-m4v'
+      ? 'video/mp4'
+      : rawType === 'audio/mp3'
+        ? 'audio/mpeg'
+        : rawType;
+  if (normalizedRaw && normalizedRaw !== 'application/octet-stream' && VALID_MIME_RE.test(normalizedRaw)) {
+    return normalizedRaw;
   }
   const name = String(file?.name || '').trim().toLowerCase();
   const dotIdx = name.lastIndexOf('.');
@@ -721,8 +736,8 @@ function resolveContentType(file, fallbackType = 'application/octet-stream') {
     const ext = name.slice(dotIdx + 1);
     if (MIME_BY_EXT[ext]) return MIME_BY_EXT[ext];
   }
-  if (rawType && VALID_MIME_RE.test(rawType)) {
-    return rawType;
+  if (normalizedRaw && VALID_MIME_RE.test(normalizedRaw)) {
+    return normalizedRaw;
   }
   return fallbackType;
 }
@@ -984,6 +999,8 @@ async function uploadToOss({ folder, file, fallbackContentType = 'application/oc
 
     if (controller?.cancelled) throw new UploadCancelledError();
 
+    // 严格只附带 FC /_banpai/oss/presign 返回的已签名 headers（当前仅 Content-Type），
+    // 不在浏览器端私自追加 Cache-Control 等额外请求头，确保与 OSS V1 预签名和 CORS 100% 一致
     await xhrPut({
       url: presign.uploadUrl,
       body: file,
@@ -1244,64 +1261,121 @@ function wireDropzone(dzSel, inputSel, onFile) {
   };
 }
 
-function readAudioDurationSec(file) {
+function readAudioDurationSec(file, timeoutMs = AUDIO_DURATION_TIMEOUT_MS) {
   return new Promise((resolve) => {
     const url = URL.createObjectURL(file);
     const audio = document.createElement('audio');
     audio.preload = 'metadata';
-    const cleanup = () => URL.revokeObjectURL(url);
-    audio.onloadedmetadata = () => {
-      const sec = Number.isFinite(audio.duration) ? Math.round(audio.duration) : 0;
-      cleanup();
+    let settled = false;
+    let timerId = null;
+
+    const finish = (sec) => {
+      if (settled) return;
+      settled = true;
+      if (timerId !== null) {
+        clearTimeout(timerId);
+        timerId = null;
+      }
+      audio.onloadedmetadata = null;
+      audio.onerror = null;
+      try {
+        audio.pause();
+        audio.removeAttribute('src');
+        audio.load();
+      } catch {
+        // ignore cleanup errors on detached audio element
+      }
+      URL.revokeObjectURL(url);
       resolve(sec);
     };
+
+    const safeTimeout = Math.max(200, Number(timeoutMs) || AUDIO_DURATION_TIMEOUT_MS);
+    timerId = setTimeout(() => finish(0), safeTimeout);
+
+    audio.onloadedmetadata = () => {
+      const sec = Number.isFinite(audio.duration) && audio.duration > 0 ? Math.round(audio.duration) : 0;
+      finish(sec);
+    };
     audio.onerror = () => {
-      cleanup();
-      resolve(0);
+      finish(0);
     };
     audio.src = url;
   });
 }
 
-function extractVideoPosterBlob(file) {
-  return new Promise((resolve) => {
-    const url = URL.createObjectURL(file);
+function deriveFrameBaseName(rawNameOrUrl, fallback = 'video') {
+  let token = String(rawNameOrUrl || '').trim();
+  if (/^https?:\/\//i.test(token)) {
+    try {
+      const pathname = new URL(token).pathname;
+      token = pathname.slice(pathname.lastIndexOf('/') + 1);
+    } catch {
+      // ignore invalid URL
+    }
+  }
+  token = token.replace(/\.[^.]+$/, '');
+  token = token
+    .replace(/[^a-zA-Z0-9_-]+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^[-_]+|[-_]+$/g, '')
+    .slice(0, 60);
+  return token || fallback;
+}
+
+function captureFrameFromVideoElement({ src, isRemote = false, seekSec = 0.05, maxHeight = 1280, quality = 0.86, timeoutMs = 12000 }) {
+  return new Promise((resolve, reject) => {
     const video = document.createElement('video');
     video.muted = true;
     video.playsInline = true;
+    video.setAttribute('playsinline', '');
+    video.setAttribute('webkit-playsinline', '');
     video.preload = 'auto';
+    if (isRemote) {
+      video.crossOrigin = 'anonymous';
+    }
+
     let settled = false;
-    const finish = (blob) => {
-      if (settled) return;
-      settled = true;
-      URL.revokeObjectURL(url);
-      resolve(blob);
-    };
-    const timer = setTimeout(() => finish(null), 6000);
-    video.onloadeddata = () => {
+    let seekAttempted = false;
+    const cleanup = () => {
+      video.onloadeddata = null;
+      video.onseeked = null;
+      video.onerror = null;
       try {
-        const target = Number.isFinite(video.duration) && video.duration > 0.6 ? 0.4 : 0;
-        if (target > 0 && Math.abs(video.currentTime - target) > 0.05) {
-          video.currentTime = target;
-          return;
-        }
-        captureFrame();
+        video.pause();
+        video.removeAttribute('src');
+        video.load();
       } catch {
-        clearTimeout(timer);
-        finish(null);
+        // ignore cleanup error
       }
     };
-    video.onseeked = () => captureFrame();
-    video.onerror = () => {
+    const succeed = (result) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
-      finish(null);
+      cleanup();
+      resolve(result);
     };
-    function captureFrame() {
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      cleanup();
+      reject(err instanceof Error ? err : new Error(String(err || '无法提取视频首帧')));
+    };
+
+    const timer = setTimeout(() => {
+      fail(new Error('提取视频首帧超时，请检查视频编码（推荐 H.264 MP4）或网络连接'));
+    }, timeoutMs);
+
+    const drawCurrentFrame = () => {
       try {
-        const w = video.videoWidth || 720;
-        const h = video.videoHeight || 1280;
-        const maxSide = 960;
-        const scale = Math.min(1, maxSide / Math.max(w, h));
+        const w = video.videoWidth;
+        const h = video.videoHeight;
+        if (!w || !h) {
+          fail(new Error('浏览器未能解码该视频画面（请确认使用 H.264 MP4 编码）'));
+          return;
+        }
+        const scale = h > maxHeight ? maxHeight / h : 1;
         const cw = Math.max(1, Math.round(w * scale));
         const ch = Math.max(1, Math.round(h * scale));
         const canvas = document.createElement('canvas');
@@ -1309,26 +1383,160 @@ function extractVideoPosterBlob(file) {
         canvas.height = ch;
         const ctx = canvas.getContext('2d');
         if (!ctx) {
-          clearTimeout(timer);
-          finish(null);
+          fail(new Error('无法创建 Canvas 2D 上下文'));
           return;
         }
         ctx.drawImage(video, 0, 0, cw, ch);
         canvas.toBlob(
           (blob) => {
-            clearTimeout(timer);
-            finish(blob);
+            if (!blob || blob.size <= 0) {
+              fail(new Error('视频首帧导出 JPEG 失败'));
+              return;
+            }
+            succeed({ blob, width: cw, height: ch });
           },
           'image/jpeg',
-          0.86,
+          quality,
         );
+      } catch (err) {
+        if (err?.name === 'SecurityError') {
+          fail(new Error('视频域名未允许跨域读取（CORS），无法从远程 URL 截帧'));
+        } else {
+          fail(err);
+        }
+      }
+    };
+
+    const captureWhenReady = () => {
+      if (video.readyState >= 2) {
+        drawCurrentFrame();
+      } else {
+        video.addEventListener('canplay', drawCurrentFrame, { once: true });
+      }
+    };
+
+    video.onloadeddata = () => {
+      try {
+        const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
+        const target = dur > 0 ? Math.min(seekSec, Math.max(0, dur - 0.02)) : seekSec;
+        if (!seekAttempted && target > 0 && Math.abs(video.currentTime - target) > 0.01) {
+          seekAttempted = true;
+          video.currentTime = target;
+          return;
+        }
+        captureWhenReady();
       } catch {
-        clearTimeout(timer);
-        finish(null);
+        captureWhenReady();
+      }
+    };
+
+    video.onseeked = () => {
+      captureWhenReady();
+    };
+
+    video.onerror = () => {
+      fail(new Error(isRemote ? '远程视频加载或跨域读取失败，请确认视频 URL 可访问且支持 CORS' : '浏览器无法解码该视频文件'));
+    };
+
+    video.src = src;
+  });
+}
+
+async function extractVideoFirstFrameBlob(source, options = {}) {
+  const { seekSec = 0.05, maxHeight = 1280, quality = 0.86, timeoutMs = 12000 } = options;
+
+  if (source instanceof Blob) {
+    const objectUrl = URL.createObjectURL(source);
+    try {
+      return await captureFrameFromVideoElement({
+        src: objectUrl,
+        isRemote: false,
+        seekSec,
+        maxHeight,
+        quality,
+        timeoutMs,
+      });
+    } finally {
+      URL.revokeObjectURL(objectUrl);
+    }
+  }
+
+  if (typeof source === 'string' && isRemoteUrl(source)) {
+    const trimmed = source.trim();
+    const hasSignedQuery = /[?&](Signature|Expires|OSSAccessKeyId)=/i.test(trimmed);
+    const corsSafeUrl = hasSignedQuery
+      ? trimmed
+      : `${trimmed}${trimmed.includes('?') ? '&' : '?'}_frame_cb=${Date.now()}`;
+
+    try {
+      return await captureFrameFromVideoElement({
+        src: corsSafeUrl,
+        isRemote: true,
+        seekSec,
+        maxHeight,
+        quality,
+        timeoutMs,
+      });
+    } catch (directErr) {
+      // 兜底：部分 CDN / 浏览器缓存可能干扰带 crossOrigin 的直连 <video>，改用 CORS fetch 转本地 Blob 再抽帧
+      try {
+        const resp = await fetch(trimmed, { mode: 'cors', cache: 'no-store' });
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const blob = await resp.blob();
+        const objectUrl = URL.createObjectURL(blob);
+        try {
+          return await captureFrameFromVideoElement({
+            src: objectUrl,
+            isRemote: false,
+            seekSec,
+            maxHeight,
+            quality,
+            timeoutMs,
+          });
+        } finally {
+          URL.revokeObjectURL(objectUrl);
+        }
+      } catch {
+        throw directErr;
       }
     }
-    video.src = url;
+  }
+
+  throw new Error('无效的视频来源，请上传本地视频或提供 https:// 视频地址');
+}
+
+async function uploadVideoFrameCover({ source, baseName, controller, seekSec = 0.05, maxHeight = 1280, quality = 0.86 }) {
+  const frame = await extractVideoFirstFrameBlob(source, { seekSec, maxHeight, quality });
+  if (controller?.cancelled) throw new UploadCancelledError();
+  const safeBase = deriveFrameBaseName(baseName, 'video');
+  const frameFile = new File([frame.blob], `${safeBase}-frame1.jpg`, { type: 'image/jpeg' });
+  const uploadRes = await uploadToOss({
+    folder: 'covers',
+    file: frameFile,
+    fallbackContentType: 'image/jpeg',
+    controller,
   });
+  return {
+    publicUrl: uploadRes.publicUrl,
+    key: uploadRes.key,
+    width: frame.width,
+    height: frame.height,
+    size: frame.blob.size,
+  };
+}
+
+async function extractVideoPosterBlob(file) {
+  try {
+    const frame = await extractVideoFirstFrameBlob(file, {
+      seekSec: 0.05,
+      maxHeight: 1280,
+      quality: 0.86,
+      timeoutMs: 8000,
+    });
+    return frame.blob;
+  } catch {
+    return null;
+  }
 }
 
 function openVideoLightbox(v) {
@@ -1470,13 +1678,64 @@ function renderThumb(url, label = '音', bg = '') {
   return `<div class="thumb-placeholder" style="${style}" title="本地内置资源">${esc(char)}</div>`;
 }
 
+function getResilientSceneCatalog(extraSceneIds = []) {
+  const seen = new Set();
+  const catalog = [];
+
+  for (const s of state.scenes) {
+    const id = String(s?.id || '').trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    catalog.push({
+      id,
+      name: String(s?.name || '').trim() || id,
+      theme_color: s?.theme_color || '#C8DFD8',
+    });
+  }
+
+  for (const s of BUILTIN_SCENES) {
+    if (seen.has(s.id)) continue;
+    seen.add(s.id);
+    catalog.push({
+      id: s.id,
+      name: s.name,
+      theme_color: s.theme_color,
+    });
+  }
+
+  for (const rawId of extraSceneIds) {
+    const id = String(rawId || '').trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    catalog.push({
+      id,
+      name: id,
+      theme_color: '#C8DFD8',
+    });
+  }
+
+  return catalog;
+}
+
 function sceneNameById(sceneId) {
   if (!sceneId) return '未分配';
-  return state.scenes.find((s) => s.id === sceneId)?.name || sceneId;
+  return (
+    state.scenes.find((s) => s.id === sceneId)?.name ||
+    BUILTIN_SCENES.find((s) => s.id === sceneId)?.name ||
+    sceneId
+  );
 }
 
 function sceneColorById(sceneId) {
-  return state.scenes.find((s) => s.id === sceneId)?.theme_color || '#C8DFD8';
+  return (
+    state.scenes.find((s) => s.id === sceneId)?.theme_color ||
+    BUILTIN_SCENES.find((s) => s.id === sceneId)?.theme_color ||
+    '#C8DFD8'
+  );
+}
+
+function isHttpsUrl(url) {
+  return typeof url === 'string' && /^https:\/\/.+/i.test(url.trim());
 }
 
 /* ---------------- 视图 1：登录 / 非管理员提示 ---------------- */
@@ -2695,7 +2954,7 @@ function renderTracksView(el) {
             <span class="muted">场景</span>
             <select id="trk-scene">
               <option value="all" ${state.trackScene === 'all' ? 'selected' : ''}>全部场景</option>
-              ${state.scenes
+              ${getResilientSceneCatalog(state.tracks.map((t) => t.scene_id))
                 .map((s) => `<option value="${esc(s.id)}" ${state.trackScene === s.id ? 'selected' : ''}>${esc(s.name)}</option>`)
                 .join('')}
             </select>
@@ -2935,13 +3194,14 @@ function renderTracksView(el) {
 /* ---------------- 新建 / 编辑歌曲抽屉 ---------------- */
 function openTrackDrawer(existing) {
   const isEdit = Boolean(existing);
+  const resilientScenes = getResilientSceneCatalog(existing?.scene_id ? [existing.scene_id] : []);
   const draft = {
     id: existing?.id || slugId('t'),
     title: existing?.title || '',
     subtitle: existing?.subtitle || '',
     artist: existing?.artist || '',
     instrument: existing?.instrument || '',
-    scene_id: existing?.scene_id || state.scenes[0]?.id || '',
+    scene_id: isEdit ? existing?.scene_id || '' : state.scenes[0]?.id || BUILTIN_SCENES[0].id,
     tags: Array.isArray(existing?.tags) ? [...existing.tags] : ['治愈'],
     duration_sec: existing?.duration_sec ?? 240,
     sort_order: existing?.sort_order ?? state.tracks.length + 1,
@@ -3000,7 +3260,7 @@ function openTrackDrawer(existing) {
             <label>所属场景</label>
             <select id="f-scene">
               <option value="">未分配</option>
-              ${state.scenes
+              ${resilientScenes
                 .map((s) => `<option value="${esc(s.id)}" ${draft.scene_id === s.id ? 'selected' : ''}>${esc(s.name)}</option>`)
                 .join('')}
             </select>
@@ -3096,13 +3356,14 @@ function openTrackDrawer(existing) {
         </div>
         <div class="dropzone" id="dz-video">
           <input type="file" id="up-video" accept="video/mp4,video/quicktime,video/webm,.mp4,.mov,.m4v,.webm" />
-          <div class="dropzone-title">${ic('video', 15)} 拖拽或点击上传动态背景视频（MP4 / MOV / WebM）</div>
-          <div class="dropzone-sub">推荐 1080p 竖屏 H.264 MP4，8–25MB 秒开最流畅；支持 .mp4 / .mov（最大 500MB OSS 分片直传）</div>
+          <div class="dropzone-title">${ic('video', 15)} 拖拽或点击上传动态背景视频（MP4 / MOV / M4V / WebM）</div>
+          <div class="dropzone-sub">上传后将自动截取视频首帧（Frame 1）并同步为封面图 · 推荐 720p/1080p 竖屏 H.264 MP4（最大 500MB OSS 分片直传）</div>
         </div>
         <div id="st-video"></div>
         <div id="tip-video"></div>
-        <div class="url-input-row">
+        <div class="url-input-row url-input-row-wrap">
           <input type="text" id="f-video-url" value="${esc(draft.video_url)}" placeholder="https://banpai-media.zmokk.cn/videos/..." />
+          <button type="button" class="btn sm frame-extract-btn" id="btn-trk-extract-frame" title="从当前视频 URL 截取首帧并上传覆盖封面图">📸 提取视频首帧作为封面</button>
           <button type="button" class="btn sm ghost" id="clr-video">清除视频</button>
         </div>
         <div id="pv-video"></div>
@@ -3126,6 +3387,19 @@ function openTrackDrawer(existing) {
       <button type="button" class="btn primary" id="trk-save">${isEdit ? '保存并同步到线上' : '创建并发布'}</button>
     `,
   );
+
+  // Safeguard: guarantee custom/existing scene_id is present & selected in #f-scene
+  const sceneSelectEl = $('#f-scene');
+  if (sceneSelectEl && draft.scene_id) {
+    const hasOpt = Array.from(sceneSelectEl.options).some((opt) => opt.value === draft.scene_id);
+    if (!hasOpt) {
+      const opt = document.createElement('option');
+      opt.value = draft.scene_id;
+      opt.textContent = sceneNameById(draft.scene_id);
+      sceneSelectEl.appendChild(opt);
+    }
+    sceneSelectEl.value = draft.scene_id;
+  }
 
   // Sync helpers
   const refreshAudioPreview = () => {
@@ -3245,7 +3519,12 @@ function openTrackDrawer(existing) {
       }
       $('#f-audio-url').value = uploadRes.publicUrl;
       const modeLabel = uploadRes.mode === 'multipart' ? `（OSS 分片直传 ${uploadRes.totalParts} 片）` : '（OSS 直传）';
-      statusEl.innerHTML = `<div class="upload-status ok">音频上传成功${modeLabel}${sec > 0 ? `，已自动回填时长 ${fmtTime(sec)}` : ''}</div>`;
+      if (sec > 0) {
+        statusEl.innerHTML = `<div class="upload-status ok">音频上传成功${modeLabel}，已自动回填时长 ${fmtTime(sec)}</div>`;
+      } else {
+        statusEl.innerHTML = `<div class="upload-status warn">音频已上传成功${modeLabel}，但浏览器未能自动识别时长，请手动核对时长（秒）</div>`;
+        toast('音频已上传成功，但浏览器未能自动识别时长，请手动核对时长（秒）');
+      }
       refreshAudioPreview();
     } catch (err) {
       if (err?.isCancelled) {
@@ -3301,16 +3580,50 @@ function openTrackDrawer(existing) {
     const { controller, done } = beginSlotUpload('track-video');
     const onProgress = createProgressRenderer(statusEl, file.name, () => controller.cancel());
     try {
-      const uploadRes = await uploadToOss({
-        folder: 'videos',
-        file,
-        fallbackContentType: 'video/mp4',
-        onProgress,
-        controller,
-      });
+      const [uploadRes, frameResult] = await Promise.all([
+        uploadToOss({
+          folder: 'videos',
+          file,
+          fallbackContentType: 'video/mp4',
+          onProgress,
+          controller,
+        }),
+        extractVideoFirstFrameBlob(file, { seekSec: 0.05, maxHeight: 1280, quality: 0.86 }).catch((err) => ({
+          error: err,
+        })),
+      ]);
+      if (controller.cancelled) throw new UploadCancelledError();
       $('#f-video-url').value = uploadRes.publicUrl;
+
+      let coverNote = '';
+      if (frameResult?.blob) {
+        try {
+          const safeBase = deriveFrameBaseName(file.name || $('#f-id').value.trim(), 'track-video');
+          const frameFile = new File([frameResult.blob], `${safeBase}-frame1.jpg`, { type: 'image/jpeg' });
+          const coverRes = await uploadToOss({
+            folder: 'covers',
+            file: frameFile,
+            fallbackContentType: 'image/jpeg',
+            controller,
+          });
+          $('#f-cover-url').value = coverRes.publicUrl;
+          $('#f-poster-url').value = coverRes.publicUrl;
+          const dimText = `${frameResult.width}×${frameResult.height} · ${fmtBytes(frameResult.blob.size)}`;
+          $('#st-cover').innerHTML = `<div class="upload-status ok">已自动提取视频首帧并同步为封面图（${dimText}）</div>`;
+          $('#st-poster').innerHTML = `<div class="upload-status ok">已同步视频首帧兜底封面（${dimText}）</div>`;
+          refreshCoverPreview();
+          coverNote = '，并已自动提取首帧同步封面';
+        } catch (cErr) {
+          if (!cErr?.isCancelled) {
+            $('#st-cover').innerHTML = `<div class="upload-status warn">首帧封面上传失败（可点击「📸 提取视频首帧作为封面」重试）：${esc(cErr.message)}</div>`;
+          }
+        }
+      } else if (frameResult?.error) {
+        $('#st-cover').innerHTML = `<div class="upload-status warn">未能自动提取视频首帧（${esc(frameResult.error.message)}），可点击「📸 提取视频首帧作为封面」重试或手动上传封面</div>`;
+      }
+
       const modeLabel = uploadRes.mode === 'multipart' ? `，OSS 分片 ${uploadRes.totalParts} 片完成` : '';
-      statusEl.innerHTML = `<div class="upload-status ok">氛围视频上传成功（${fmtBytes(file.size)}${modeLabel}），下方已开启静音循环预览</div>`;
+      statusEl.innerHTML = `<div class="upload-status ok">氛围视频上传成功（${fmtBytes(file.size)}${modeLabel}）${coverNote}，下方已开启静音循环预览</div>`;
       refreshVideoPreview();
     } catch (err) {
       if (err?.isCancelled) {
@@ -3322,6 +3635,47 @@ function openTrackDrawer(existing) {
       done();
     }
   });
+
+  $('#btn-trk-extract-frame').onclick = async () => {
+    const videoUrl = $('#f-video-url').value.trim();
+    if (!isRemoteUrl(videoUrl)) {
+      toast('请先上传视频或填写有效的 https:// 视频 URL');
+      return;
+    }
+    const btn = $('#btn-trk-extract-frame');
+    const coverStatusEl = $('#st-cover');
+    const posterStatusEl = $('#st-poster');
+    const prevText = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = '提取首帧中…';
+    const { controller, done } = beginSlotUpload('track-video-frame');
+    try {
+      const coverRes = await uploadVideoFrameCover({
+        source: videoUrl,
+        baseName: $('#f-id').value.trim() || videoUrl,
+        controller,
+      });
+      $('#f-cover-url').value = coverRes.publicUrl;
+      $('#f-poster-url').value = coverRes.publicUrl;
+      const dimText = `${coverRes.width}×${coverRes.height} · ${fmtBytes(coverRes.size)}`;
+      coverStatusEl.innerHTML = `<div class="upload-status ok">已从视频提取首帧并同步为封面图（${dimText}）</div>`;
+      posterStatusEl.innerHTML = `<div class="upload-status ok">已同步视频首帧兜底封面（${dimText}）</div>`;
+      refreshCoverPreview();
+      refreshVideoPreview();
+      toast('已提取视频首帧并更新封面图');
+    } catch (err) {
+      if (err?.isCancelled) {
+        coverStatusEl.innerHTML = '<div class="upload-status warn">已取消首帧提取</div>';
+      } else {
+        coverStatusEl.innerHTML = `<div class="upload-status err">首帧提取失败：${esc(err.message)}</div>`;
+        toast(`首帧提取失败：${err.message}`);
+      }
+    } finally {
+      btn.disabled = false;
+      btn.textContent = prevText;
+      done();
+    }
+  };
 
   $('#up-poster').onchange = async (e) => {
     const file = e.target.files?.[0];
@@ -3693,16 +4047,32 @@ function renderPlaylistsView(el) {
       ${list
         .map((p) => {
           const trackIds = tracksForPlaylist(p.id);
-          const hasImg = isRemoteUrl(p.cover_url);
+          const isEmpty = trackIds.length === 0;
+          const coverUrl = String(p.cover_url || '').trim();
+          const hasHttpsCover = isHttpsUrl(coverUrl);
+          const hasBrokenCover = Boolean(coverUrl) && !hasHttpsCover;
+          const hasMissingCover = !coverUrl;
+          const warnings = [];
+          if (isEmpty) {
+            warnings.push(
+              `<span class="pill bad" data-playlist-warn="empty">${p.is_public ? '⚠ 公开但 0 首曲目' : '⚠ 0 首曲目（空歌单）'}</span>`,
+            );
+          }
+          if (hasBrokenCover) {
+            warnings.push('<span class="pill warn" data-playlist-warn="invalid-cover">⚠ 封面非 https://（无法加载）</span>');
+          } else if (hasMissingCover) {
+            warnings.push('<span class="pill warn" data-playlist-warn="missing-cover">⚠ 缺少封面图</span>');
+          }
           return `
-            <article class="card playlist-tile">
-              <div class="playlist-cover" style="${hasImg ? `background-image:url('${esc(p.cover_url)}')` : 'background:linear-gradient(135deg,#e7eef6,#dfece6)'}">
-                ${hasImg ? '' : `<div class="playlist-cover-label">${esc(p.title.slice(0, 2))}</div>`}
+            <article class="card playlist-tile ${warnings.length ? 'playlist-tile-warn' : ''}">
+              <div class="playlist-cover" style="${hasHttpsCover ? `background-image:url('${esc(coverUrl)}')` : 'background:linear-gradient(135deg,#e7eef6,#dfece6)'}">
+                ${hasHttpsCover ? '' : `<div class="playlist-cover-label">${esc(p.title.slice(0, 2))}</div>`}
                 <span class="pill" style="background:rgba(255,255,255,0.9);color:#141518">${p.kind === 'album' ? '专辑' : '官方歌单'}</span>
                 <span class="pill ${p.is_public ? 'good' : ''}">${p.is_public ? '公开' : '隐藏'}</span>
               </div>
               <div class="body">
                 <h3>${esc(p.title)}</h3>
+                ${warnings.length ? `<div class="playlist-warnings">${warnings.join('')}</div>` : ''}
                 <p class="desc">${esc(p.description || p.suits || '暂无简介')}</p>
                 <div class="muted" style="font-size:12px">包含 ${trackIds.length} 首曲目 · 收藏 ${fmtCount(p.save_count)}</div>
                 <div class="foot">
@@ -3832,10 +4202,10 @@ function openPlaylistDrawer(existing) {
 
   const renderPlaylistCoverPreview = () => {
     const url = $('#pl-cover').value.trim();
-    $('#pv-pl-cover').innerHTML = isRemoteUrl(url)
+    $('#pv-pl-cover').innerHTML = isHttpsUrl(url)
       ? `<div class="media-preview-row"><img class="cover-preview-box" src="${esc(url)}" alt="歌单封面预览" /><div class="muted" style="font-size:12px;word-break:break-all">线上高清封面已就绪</div></div>`
       : url
-        ? `<div class="muted" style="font-size:12px">当前内置路径：<code>${esc(url)}</code></div>`
+        ? `<div class="upload-status warn">当前封面地址非 <code>https://</code> 链接（<code>${esc(url)}</code>），小程序与 App 无法加载，请上传阿里云 OSS 封面</div>`
         : '';
   };
   renderPlaylistCoverPreview();
@@ -5126,13 +5496,14 @@ function openAmbientDrawer(existing) {
         </div>
         <div class="dropzone" id="dz-amb-video">
           <input type="file" id="up-amb-video" accept="video/mp4,video/quicktime,.mp4,.mov,.m4v" />
-          <div class="dropzone-title">${ic('video', 15)} 拖拽或点击上传动态背景视频（MP4 / MOV）</div>
-          <div class="dropzone-sub">推荐 1080p 竖屏 H.264 MP4，8–25MB 秒开最流畅；支持 .mp4 / .mov（最大 500MB OSS 分片直传）</div>
+          <div class="dropzone-title">${ic('video', 15)} 拖拽或点击上传动态背景视频（MP4 / MOV / M4V）</div>
+          <div class="dropzone-sub">上传后将自动截取视频首帧（Frame 1）并同步为封面图，避免滑动切换闪旧图 · 推荐 720p 竖屏 H.264 MP4（最大 500MB OSS 分片直传）</div>
         </div>
         <div id="st-amb-video"></div>
         <div id="tip-amb-video"></div>
-        <div class="url-input-row">
+        <div class="url-input-row url-input-row-wrap">
           <input type="text" id="a-video-url" value="${esc(draft.video_url)}" placeholder="https://banpai-media.zmokk.cn/videos/...（可选，留空回退静态封面）" />
+          <button type="button" class="btn sm frame-extract-btn" id="btn-amb-extract-frame" title="从当前视频 URL 截取首帧并上传覆盖封面图">📸 提取视频首帧作为封面</button>
           <button type="button" class="btn sm ghost" id="clr-amb-video">清除视频</button>
         </div>
         <div id="pv-amb-video"></div>
@@ -5288,16 +5659,48 @@ function openAmbientDrawer(existing) {
     const { controller, done } = beginSlotUpload('ambient-video');
     const onProgress = createProgressRenderer(statusEl, file.name, () => controller.cancel());
     try {
-      const uploadRes = await uploadToOss({
-        folder: 'videos',
-        file,
-        fallbackContentType: 'video/mp4',
-        onProgress,
-        controller,
-      });
+      const [uploadRes, frameResult] = await Promise.all([
+        uploadToOss({
+          folder: 'videos',
+          file,
+          fallbackContentType: 'video/mp4',
+          onProgress,
+          controller,
+        }),
+        extractVideoFirstFrameBlob(file, { seekSec: 0.05, maxHeight: 1280, quality: 0.86 }).catch((err) => ({
+          error: err,
+        })),
+      ]);
+      if (controller.cancelled) throw new UploadCancelledError();
       $('#a-video-url').value = uploadRes.publicUrl;
+
+      let coverNote = '';
+      if (frameResult?.blob) {
+        try {
+          const safeBase = deriveFrameBaseName(file.name || $('#a-id').value.trim(), 'ambient-video');
+          const frameFile = new File([frameResult.blob], `${safeBase}-frame1.jpg`, { type: 'image/jpeg' });
+          const coverRes = await uploadToOss({
+            folder: 'covers',
+            file: frameFile,
+            fallbackContentType: 'image/jpeg',
+            controller,
+          });
+          $('#a-cover-url').value = coverRes.publicUrl;
+          const dimText = `${frameResult.width}×${frameResult.height} · ${fmtBytes(frameResult.blob.size)}`;
+          $('#st-amb-cover').innerHTML = `<div class="upload-status ok">已自动提取视频首帧并同步为封面图（${dimText}）</div>`;
+          refreshCoverPreview();
+          coverNote = '，并已自动提取首帧同步封面';
+        } catch (cErr) {
+          if (!cErr?.isCancelled) {
+            $('#st-amb-cover').innerHTML = `<div class="upload-status warn">首帧封面上传失败（可点击「📸 提取视频首帧作为封面」重试）：${esc(cErr.message)}</div>`;
+          }
+        }
+      } else if (frameResult?.error) {
+        $('#st-amb-cover').innerHTML = `<div class="upload-status warn">未能自动提取视频首帧（${esc(frameResult.error.message)}），可点击「📸 提取视频首帧作为封面」重试或手动上传封面</div>`;
+      }
+
       const modeLabel = uploadRes.mode === 'multipart' ? `，OSS 分片 ${uploadRes.totalParts} 片完成` : '';
-      statusEl.innerHTML = `<div class="upload-status ok">动态背景视频上传成功（${fmtBytes(file.size)}${modeLabel}），下方已开启静音循环预览</div>`;
+      statusEl.innerHTML = `<div class="upload-status ok">动态背景视频上传成功（${fmtBytes(file.size)}${modeLabel}）${coverNote}，下方已开启静音循环预览</div>`;
       refreshVideoPreview();
     } catch (err) {
       if (err?.isCancelled) {
@@ -5309,6 +5712,44 @@ function openAmbientDrawer(existing) {
       done();
     }
   });
+
+  $('#btn-amb-extract-frame').onclick = async () => {
+    const videoUrl = $('#a-video-url').value.trim();
+    if (!isRemoteUrl(videoUrl)) {
+      toast('请先上传视频或填写有效的 https:// 视频 URL');
+      return;
+    }
+    const btn = $('#btn-amb-extract-frame');
+    const coverStatusEl = $('#st-amb-cover');
+    const prevText = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = '提取首帧中…';
+    const { controller, done } = beginSlotUpload('ambient-video-frame');
+    try {
+      const coverRes = await uploadVideoFrameCover({
+        source: videoUrl,
+        baseName: $('#a-id').value.trim() || videoUrl,
+        controller,
+      });
+      $('#a-cover-url').value = coverRes.publicUrl;
+      const dimText = `${coverRes.width}×${coverRes.height} · ${fmtBytes(coverRes.size)}`;
+      coverStatusEl.innerHTML = `<div class="upload-status ok">已从视频提取首帧并同步为封面图（${dimText}）</div>`;
+      refreshCoverPreview();
+      refreshVideoPreview();
+      toast('已提取视频首帧并更新封面图');
+    } catch (err) {
+      if (err?.isCancelled) {
+        coverStatusEl.innerHTML = '<div class="upload-status warn">已取消首帧提取</div>';
+      } else {
+        coverStatusEl.innerHTML = `<div class="upload-status err">首帧提取失败：${esc(err.message)}</div>`;
+        toast(`首帧提取失败：${err.message}`);
+      }
+    } finally {
+      btn.disabled = false;
+      btn.textContent = prevText;
+      done();
+    }
+  };
 
   $('#dr-cancel').onclick = closeDrawer;
   $('#dr-save').onclick = async () => {
