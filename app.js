@@ -898,7 +898,7 @@ function createProgressRenderer(statusEl, fileName, onCancel) {
 function renderVideoOptimizeTip(tipEl, file) {
   if (!tipEl) return;
   if (file && file.size > VIDEO_OPTIMIZE_TIP_BYTES) {
-    tipEl.innerHTML = `<div class="upload-tip-banner">优化建议：当前视频体积为 <b>${fmtBytes(file.size)}</b>（超过 50MB），仍支持直接分片上传至最大 500MB。如原片为 4K，建议后续压缩为 1080p H.264，可显著提升移动端起播速度并降低流量成本。</div>`;
+    tipEl.innerHTML = `<div class="upload-tip-banner">优化建议：当前视频体积为 <b>${fmtBytes(file.size)}</b>（超过 50MB），仍支持直接分片上传至最大 500MB。推荐 1080p 竖屏 H.264 MP4，8–25MB 秒开最流畅；支持 .mp4 / .mov。</div>`;
   } else {
     tipEl.innerHTML = '';
   }
@@ -1890,7 +1890,7 @@ function renderDashboard(el) {
       <div class="card kpi clickable" data-go="ambient">
         <div class="label"><span>白噪音库</span>${ic('waves', 15)}</div>
         <div class="value">${state.ambientSounds.filter((a) => a.is_active).length}</div>
-        <div class="meta">哄睡专用 ${state.ambientSounds.filter((a) => a.category === 'baby').length} · 自然声景 ${state.ambientSounds.filter((a) => a.category === 'nature').length}</div>
+        <div class="meta">哄睡专用 ${state.ambientSounds.filter((a) => a.category === 'baby').length} · 自然声景 ${state.ambientSounds.filter((a) => a.category === 'nature').length} · 动态视频 ${state.ambientSounds.filter((a) => isRemoteUrl(a.video_url)).length}</div>
       </div>
       <div class="card kpi clickable" data-go="combos">
         <div class="label"><span>推荐组合</span>${ic('layers', 15)}</div>
@@ -1955,7 +1955,7 @@ function renderDashboard(el) {
                     <td><span class="pill">${esc(sceneNameById(t.scene_id))}</span></td>
                     <td>
                       <div class="badges">
-                        ${isRemoteUrl(t.video_url) ? '<span class="pill dark">有视频</span>' : '<span class="pill">无视频</span>'}
+                        ${isRemoteUrl(t.video_url) ? `<span class="pill dark">${ic('video', 11)} 动态视频</span>` : '<span class="pill">无视频</span>'}
                         ${t.is_featured ? '<span class="pill coral">精选</span>' : ''}
                         ${t.is_member_only ? '<span class="pill warn">VIP</span>' : ''}
                       </div>
@@ -2085,10 +2085,10 @@ function renderTracksView(el) {
             </select>
           </label>
           <label class="field">
-            <span class="muted">氛围视频</span>
+            <span class="muted">动态视频</span>
             <select id="trk-video">
               <option value="all" ${state.trackVideo === 'all' ? 'selected' : ''}>全部</option>
-              <option value="with_video" ${state.trackVideo === 'with_video' ? 'selected' : ''}>已有视频</option>
+              <option value="with_video" ${state.trackVideo === 'with_video' ? 'selected' : ''}>已有动态视频</option>
               <option value="no_video" ${state.trackVideo === 'no_video' ? 'selected' : ''}>未配视频</option>
             </select>
           </label>
@@ -2150,7 +2150,7 @@ function renderTracksView(el) {
                           </td>
                           <td>
                             <div class="badges">
-                              ${hasVideo ? '<span class="pill dark">有视频</span>' : ''}
+                              ${hasVideo ? `<span class="pill dark">${ic('video', 11)} 动态视频</span>` : ''}
                               ${t.is_featured ? '<span class="pill coral">精选</span>' : ''}
                               ${t.is_member_only ? '<span class="pill warn">VIP</span>' : ''}
                               ${!hasVideo && !t.is_featured && !t.is_member_only ? '<span class="muted" style="font-size:12px">普通</span>' : ''}
@@ -2431,21 +2431,21 @@ function openTrackDrawer(existing) {
         <div id="pv-cover"></div>
       </div>
 
-      <div class="form-section">
+      <div class="form-section form-section-highlight">
         <div class="form-section-title">
-          <span>详情页静音循环氛围视频（阿里云 OSS · videos）</span>
-          <span class="pill dark">模式 1 · 静音画报</span>
+          <span>动态背景视频（首页与播放器全屏静音循环）</span>
+          <span class="pill dark">${ic('video', 11)} 阿里云 OSS · videos</span>
         </div>
         <div class="dropzone" id="dz-video">
-          <input type="file" id="up-video" accept="video/mp4,video/quicktime,video/webm,.mp4,.mov,.webm" />
-          <div class="dropzone-title">${ic('video', 15)} 拖拽或点击上传氛围视频（MP4 / MOV / WebM）</div>
-          <div class="dropzone-sub">支持最大 500MB（阿里云 OSS 分片直传）· App 端静音循环播放不打断音乐</div>
+          <input type="file" id="up-video" accept="video/mp4,video/quicktime,video/webm,.mp4,.mov,.m4v,.webm" />
+          <div class="dropzone-title">${ic('video', 15)} 拖拽或点击上传动态背景视频（MP4 / MOV / WebM）</div>
+          <div class="dropzone-sub">推荐 1080p 竖屏 H.264 MP4，8–25MB 秒开最流畅；支持 .mp4 / .mov（最大 500MB OSS 分片直传）</div>
         </div>
         <div id="st-video"></div>
         <div id="tip-video"></div>
         <div class="url-input-row">
           <input type="text" id="f-video-url" value="${esc(draft.video_url)}" placeholder="https://banpai-media.zmokk.cn/videos/..." />
-          <button type="button" class="btn sm ghost" id="clr-video">清空</button>
+          <button type="button" class="btn sm ghost" id="clr-video">清除视频</button>
         </div>
         <div id="pv-video"></div>
 
@@ -2706,6 +2706,7 @@ function openTrackDrawer(existing) {
   };
   $('#clr-video').onclick = () => {
     $('#f-video-url').value = '';
+    $('#st-video').innerHTML = '';
     $('#tip-video').innerHTML = '';
     refreshVideoPreview();
   };
@@ -4081,7 +4082,7 @@ function renderAmbientView(el) {
         <button type="button" class="${state.ambientCategory === 'nature' ? 'on' : ''}" data-acat="nature">自然声景 (${natureCount})</button>
       </div>
       <div class="grow"></div>
-      <span class="muted" style="font-size:12px">已启用 ${state.ambientSounds.filter((a) => a.is_active).length} / ${state.ambientSounds.length}</span>
+      <span class="muted" style="font-size:12px">已启用 ${state.ambientSounds.filter((a) => a.is_active).length} / ${state.ambientSounds.length} · 动态视频 ${state.ambientSounds.filter((a) => isRemoteUrl(a.video_url)).length}</span>
       <button type="button" class="btn primary sm" id="btn-new-ambient">${ic('plus', 14)} 新增白噪音</button>
     </div>
 
@@ -4111,7 +4112,10 @@ function renderAmbientView(el) {
                     <div class="cell-media">
                       ${renderThumb(a.cover_url, a.name, a.category === 'baby' ? '#F3E5DE' : '#DCEBE4')}
                       <div>
-                        <b>${esc(a.name)}</b>
+                        <div class="cell-title-row">
+                          <b>${esc(a.name)}</b>
+                          ${isRemoteUrl(a.video_url) ? `<span class="pill dark pill-inline">${ic('video', 11)} 动态视频</span>` : ''}
+                        </div>
                         <small>${esc(a.subtitle || '—')} · <code>${esc(a.id)}</code></small>
                       </div>
                     </div>
@@ -4325,6 +4329,7 @@ function openAmbientDrawer(existing) {
     category: existing?.category === 'baby' ? 'baby' : 'nature',
     audio_url: existing?.audio_url || '',
     cover_url: existing?.cover_url || '',
+    video_url: existing?.video_url || '',
     default_volume: existing?.default_volume != null ? Number(existing.default_volume) : 0.6,
     music_duck_ratio: existing?.music_duck_ratio != null ? Number(existing.music_duck_ratio) : 0.38,
     sort_order: existing?.sort_order ?? maxSort + 10,
@@ -4423,6 +4428,25 @@ function openAmbientDrawer(existing) {
         </div>
         <div id="pv-amb-cover"></div>
       </div>
+
+      <div class="form-section form-section-highlight">
+        <div class="form-section-title">
+          <span>动态背景视频（首页全屏静音循环）</span>
+          <span class="pill dark">${ic('video', 11)} 阿里云 OSS · videos</span>
+        </div>
+        <div class="dropzone" id="dz-amb-video">
+          <input type="file" id="up-amb-video" accept="video/mp4,video/quicktime,.mp4,.mov,.m4v" />
+          <div class="dropzone-title">${ic('video', 15)} 拖拽或点击上传动态背景视频（MP4 / MOV）</div>
+          <div class="dropzone-sub">推荐 1080p 竖屏 H.264 MP4，8–25MB 秒开最流畅；支持 .mp4 / .mov（最大 500MB OSS 分片直传）</div>
+        </div>
+        <div id="st-amb-video"></div>
+        <div id="tip-amb-video"></div>
+        <div class="url-input-row">
+          <input type="text" id="a-video-url" value="${esc(draft.video_url)}" placeholder="https://banpai-media.zmokk.cn/videos/...（可选，留空回退静态封面）" />
+          <button type="button" class="btn sm ghost" id="clr-amb-video">清除视频</button>
+        </div>
+        <div id="pv-amb-video"></div>
+      </div>
     `,
     `
       <button type="button" class="btn" id="dr-cancel">取消</button>
@@ -4444,11 +4468,39 @@ function openAmbientDrawer(existing) {
       : '<div class="muted" style="font-size:12px">未设置封面图（可选）</div>';
   };
 
+  const refreshVideoPreview = () => {
+    const url = $('#a-video-url').value.trim();
+    const poster = $('#a-cover-url').value.trim();
+    const name = $('#a-name').value.trim() || '未命名白噪音';
+    const sub = $('#a-sub').value.trim() || '首页全屏动态背景';
+    if (isRemoteUrl(url)) {
+      $('#pv-amb-video').innerHTML = `
+        <div class="ambient-video-stage portrait">
+          <video autoplay muted loop playsinline ${isRemoteUrl(poster) ? `poster="${esc(poster)}"` : ''} src="${esc(url)}"></video>
+          <span class="ambient-video-badge">静音循环预览 · 首页背景</span>
+          <div class="ambient-video-caption">
+            <b>${esc(name)}</b>
+            <small>${esc(sub)}</small>
+          </div>
+        </div>
+      `;
+    } else {
+      $('#pv-amb-video').innerHTML = '<div class="muted" style="font-size:12px">未配置动态背景视频时，首页选中该白噪音将优雅展示上方静态封面图。</div>';
+    }
+  };
+
   refreshAudioPreview();
   refreshCoverPreview();
+  refreshVideoPreview();
 
   $('#a-audio-url').oninput = refreshAudioPreview;
-  $('#a-cover-url').oninput = refreshCoverPreview;
+  $('#a-cover-url').oninput = () => {
+    refreshCoverPreview();
+    refreshVideoPreview();
+  };
+  $('#a-video-url').oninput = refreshVideoPreview;
+  $('#a-name').oninput = refreshVideoPreview;
+  $('#a-sub').oninput = refreshVideoPreview;
   $('#clr-amb-audio').onclick = () => {
     $('#a-audio-url').value = '';
     refreshAudioPreview();
@@ -4456,6 +4508,13 @@ function openAmbientDrawer(existing) {
   $('#clr-amb-cover').onclick = () => {
     $('#a-cover-url').value = '';
     refreshCoverPreview();
+    refreshVideoPreview();
+  };
+  $('#clr-amb-video').onclick = () => {
+    $('#a-video-url').value = '';
+    $('#st-amb-video').innerHTML = '';
+    $('#tip-amb-video').innerHTML = '';
+    refreshVideoPreview();
   };
 
   $('#a-vol').oninput = () => {
@@ -4517,10 +4576,45 @@ function openAmbientDrawer(existing) {
       $('#a-cover-url').value = publicUrl;
       statusEl.innerHTML = '<div class="upload-status ok">封面已直传至阿里云 OSS</div>';
       refreshCoverPreview();
+      refreshVideoPreview();
     } catch (err) {
       statusEl.innerHTML = err?.isCancelled
         ? '<div class="upload-status warn">已取消上传</div>'
         : `<div class="upload-status err">上传失败：${esc(err.message)}</div>`;
+    } finally {
+      done();
+    }
+  });
+
+  wireDropzone('#dz-amb-video', '#up-amb-video', async (file) => {
+    const statusEl = $('#st-amb-video');
+    const tipEl = $('#tip-amb-video');
+    if (file.size > MAX_UPLOAD_BYTES) {
+      tipEl.innerHTML = '';
+      statusEl.innerHTML = `<div class="upload-status err">视频体积 ${fmtBytes(file.size)} 超出 500MB 上限（支持最大 500MB 阿里云 OSS 分片直传），请先压缩后再上传</div>`;
+      return;
+    }
+    renderVideoOptimizeTip(tipEl, file);
+    const { controller, done } = beginSlotUpload('ambient-video');
+    const onProgress = createProgressRenderer(statusEl, file.name, () => controller.cancel());
+    try {
+      const uploadRes = await uploadToOss({
+        folder: 'videos',
+        file,
+        fallbackContentType: 'video/mp4',
+        onProgress,
+        controller,
+      });
+      $('#a-video-url').value = uploadRes.publicUrl;
+      const modeLabel = uploadRes.mode === 'multipart' ? `，OSS 分片 ${uploadRes.totalParts} 片完成` : '';
+      statusEl.innerHTML = `<div class="upload-status ok">动态背景视频上传成功（${fmtBytes(file.size)}${modeLabel}），下方已开启静音循环预览</div>`;
+      refreshVideoPreview();
+    } catch (err) {
+      if (err?.isCancelled) {
+        statusEl.innerHTML = '<div class="upload-status warn">已取消动态视频上传，OSS 分片缓存已清理</div>';
+      } else {
+        statusEl.innerHTML = `<div class="upload-status err">上传失败：${esc(err.message)}</div>`;
+      }
     } finally {
       done();
     }
@@ -4554,6 +4648,7 @@ function openAmbientDrawer(existing) {
       category: $('#a-cat').value === 'baby' ? 'baby' : 'nature',
       audio_url: audioUrl,
       cover_url: $('#a-cover-url').value.trim() || null,
+      video_url: $('#a-video-url').value.trim() || null,
       default_volume: Number((Number($('#a-vol').value) / 100).toFixed(2)),
       music_duck_ratio: Number((Number($('#a-duck').value) / 100).toFixed(2)),
       sort_order: Math.round(Number($('#a-sort').value) || 0),
