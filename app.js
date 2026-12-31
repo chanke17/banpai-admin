@@ -116,10 +116,14 @@ function isTrackFree(track) {
   return track?.is_free !== false;
 }
 
+function isAmbientFree(ambient) {
+  return ambient?.is_free !== false;
+}
+
 function isMissingSchemaError(error, token = '') {
   if (!error) return false;
   const code = String(error.code || '').toUpperCase();
-  const msg = String(error.message || error.details || error.hint || '').toLowerCase();
+  const msg = [error.message, error.details, error.hint].filter(Boolean).join(' ').toLowerCase();
   const status = Number(error.status) || 0;
   const matchesSchema =
     code === '42703' ||
@@ -445,6 +449,8 @@ const state = {
   vipLastGeneratedCodes: [],
   vipTrackSearch: '',
   vipTrackAccessFilter: 'all',
+  vipAmbientSearch: '',
+  vipAmbientAccessFilter: 'all',
   userMetrics: null,
   userMetricsError: null,
   // Filters
@@ -455,6 +461,7 @@ const state = {
   trackVideo: 'all',
   trackSort: 'sort_order',
   ambientCategory: 'all',
+  ambientAccess: 'all',
   playlistKind: 'all',
   diaryFilter: 'all',
   diaryTab: 'posts',
@@ -1974,6 +1981,8 @@ function renderWorkspace() {
   const activeAmbientCount = state.ambientSounds.filter((a) => a.is_active).length;
   const activeCombosCount = state.recommendedCombos.filter((c) => c.is_active).length;
   const vipTrackCount = state.tracks.filter((t) => !isTrackFree(t)).length;
+  const vipAmbientCount = state.ambientSounds.filter((a) => !isAmbientFree(a)).length;
+  const totalVipItemCount = vipTrackCount + vipAmbientCount;
 
   const navHtml = ROUTES.map(
     (g) => `
@@ -1988,8 +1997,8 @@ function renderWorkspace() {
             if (key === 'onboarding') badge = `<span class="count">${activeOnboardingCount}</span>`;
             if (key === 'vip') {
               const vipLabel = state.vipSettings.enabled
-                ? vipTrackCount > 0
-                  ? `VIP ${vipTrackCount}`
+                ? totalVipItemCount > 0
+                  ? `VIP ${totalVipItemCount}`
                   : '已开启'
                 : '已关闭';
               badge = `<span class="count">${vipLabel}</span>`;
@@ -5056,13 +5065,86 @@ function fmtPct(v) {
   return `${Math.round(num * 100)}%`;
 }
 
+function renderAmbientAccessTogglePillHtml(ambient, compact = false) {
+  const free = isAmbientFree(ambient);
+  const freeLabel = compact ? '免费' : '免费开放';
+  const vipLabel = 'VIP 专属';
+  return `
+    <div class="access-pill-seg ${compact ? 'compact' : ''}" role="group" aria-label="设置白噪音「${esc(ambient.name)}」收费权限">
+      <button
+        type="button"
+        class="access-pill-btn free ${free ? 'on' : ''}"
+        data-set-ambient-free="${esc(ambient.id)}"
+        data-free-val="true"
+        aria-pressed="${free ? 'true' : 'false'}"
+        title="${free ? '当前为免费开放' : '切换为免费（所有用户可听）'}"
+      >${freeLabel}</button>
+      <button
+        type="button"
+        class="access-pill-btn vip vip-warm ${!free ? 'on' : ''}"
+        data-set-ambient-free="${esc(ambient.id)}"
+        data-free-val="false"
+        aria-pressed="${!free ? 'true' : 'false'}"
+        title="${!free ? '当前为 VIP 会员专属' : '切换为 VIP 会员专属'}"
+      >${ic('crown', compact ? 11 : 12)} ${vipLabel}</button>
+    </div>
+  `;
+}
+
+async function toggleAmbientFreeStatus(ambientId, nextIsFree, triggerBtn) {
+  const item = state.ambientSounds.find((a) => a.id === ambientId);
+  if (!item) return;
+  const curIsFree = isAmbientFree(item);
+  if (curIsFree === nextIsFree) return;
+
+  const group = triggerBtn?.closest('.access-pill-seg');
+  const groupBtns = group ? $$('button', group) : triggerBtn ? [triggerBtn] : [];
+  groupBtns.forEach((b) => {
+    b.disabled = true;
+  });
+
+  try {
+    const { error } = await supabase
+      .from('ambient_sounds')
+      .update({ is_free: nextIsFree })
+      .eq('id', ambientId);
+    if (error) {
+      if (isMissingSchemaError(error, 'is_free')) {
+        toast('请先在 Supabase 执行 0014_ambient_sounds_is_free.sql 迁移以启用 ambient_sounds.is_free 字段');
+      } else {
+        toast(`切换白噪音权限失败：${error.message}`);
+      }
+      groupBtns.forEach((b) => {
+        b.disabled = false;
+      });
+      return;
+    }
+    item.is_free = nextIsFree;
+    toast(`白噪音「${item.name}」已设为 ${nextIsFree ? '免费开放' : 'VIP 会员专属'}`);
+    renderWorkspace();
+  } catch (err) {
+    toast(`切换白噪音权限失败：${err?.message || err}`);
+    groupBtns.forEach((b) => {
+      b.disabled = false;
+    });
+  }
+}
+
 function renderAmbientView(el) {
   const babyCount = state.ambientSounds.filter((a) => a.category === 'baby').length;
   const natureCount = state.ambientSounds.filter((a) => a.category === 'nature').length;
+  const freeAmbientCount = state.ambientSounds.filter((a) => isAmbientFree(a)).length;
+  const vipAmbientCount = state.ambientSounds.length - freeAmbientCount;
   const duckPct = parseDuckingReducePercent(state.ambientDuckingReducePercent);
   const keepPct = 100 - duckPct;
   const list = state.ambientSounds
-    .filter((a) => state.ambientCategory === 'all' || a.category === state.ambientCategory)
+    .filter((a) => {
+      if (state.ambientCategory !== 'all' && a.category !== state.ambientCategory) return false;
+      const free = isAmbientFree(a);
+      if (state.ambientAccess === 'free' && !free) return false;
+      if (state.ambientAccess === 'vip' && free) return false;
+      return true;
+    })
     .sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0) || String(a.id).localeCompare(String(b.id)));
 
   el.innerHTML = `
@@ -5139,8 +5221,16 @@ function renderAmbientView(el) {
         <button type="button" class="${state.ambientCategory === 'baby' ? 'on' : ''}" data-acat="baby">哄睡专用 (${babyCount})</button>
         <button type="button" class="${state.ambientCategory === 'nature' ? 'on' : ''}" data-acat="nature">自然声景 (${natureCount})</button>
       </div>
+      <label class="field">
+        <span class="muted">收费权限</span>
+        <select id="amb-access">
+          <option value="all" ${state.ambientAccess === 'all' ? 'selected' : ''}>全部权限</option>
+          <option value="free" ${state.ambientAccess === 'free' ? 'selected' : ''}>免费开放 (${freeAmbientCount})</option>
+          <option value="vip" ${state.ambientAccess === 'vip' ? 'selected' : ''}>VIP 专属 (${vipAmbientCount})</option>
+        </select>
+      </label>
       <div class="grow"></div>
-      <span class="muted" style="font-size:12px">已启用 ${state.ambientSounds.filter((a) => a.is_active).length} / ${state.ambientSounds.length} · 动态视频 ${state.ambientSounds.filter((a) => isRemoteUrl(a.video_url)).length}</span>
+      <span class="muted" style="font-size:12px">已启用 ${state.ambientSounds.filter((a) => a.is_active).length} / ${state.ambientSounds.length} · 免费 ${freeAmbientCount} · VIP ${vipAmbientCount} · 动态视频 ${state.ambientSounds.filter((a) => isRemoteUrl(a.video_url)).length}</span>
       <button type="button" class="btn primary sm" id="btn-new-ambient">${ic('plus', 14)} 新增白噪音</button>
     </div>
 
@@ -5154,6 +5244,7 @@ function renderAmbientView(el) {
               <tr>
                 <th>白噪音</th>
                 <th>分类</th>
+                <th>收费权限（点击切换）</th>
                 <th>线上试听（OSS）</th>
                 <th>混音参数</th>
                 <th>排序</th>
@@ -5163,8 +5254,9 @@ function renderAmbientView(el) {
             </thead>
             <tbody>
               ${list
-                .map(
-                  (a) => `
+                .map((a) => {
+                  const free = isAmbientFree(a);
+                  return `
                 <tr>
                   <td>
                     <div class="cell-media">
@@ -5172,6 +5264,11 @@ function renderAmbientView(el) {
                       <div>
                         <div class="cell-title-row">
                           <b>${esc(a.name)}</b>
+                          ${
+                            free
+                              ? '<span class="pill good pill-inline">免费</span>'
+                              : `<span class="pill vip-warm pill-inline">${ic('crown', 11)} VIP 专属</span>`
+                          }
                           ${isRemoteUrl(a.video_url) ? `<span class="pill dark pill-inline">${ic('video', 11)} 动态视频</span>` : ''}
                         </div>
                         <small>${esc(a.subtitle || '—')} · <code>${esc(a.id)}</code></small>
@@ -5180,6 +5277,9 @@ function renderAmbientView(el) {
                   </td>
                   <td>
                     <span class="pill ${a.category === 'baby' ? 'coral' : 'sky'}">${esc(ambientCategoryLabel(a.category))}</span>
+                  </td>
+                  <td>
+                    ${renderAmbientAccessTogglePillHtml(a, true)}
                   </td>
                   <td>
                     ${
@@ -5211,13 +5311,13 @@ function renderAmbientView(el) {
                     </div>
                   </td>
                 </tr>
-              `,
-                )
+              `;
+                })
                 .join('')}
             </tbody>
           </table>
         `
-            : '<div class="empty"><b>当前分类下暂无白噪音</b>点击右上角「新增白噪音」上传 MP3 循环声景</div>'
+            : '<div class="empty"><b>当前筛选条件下暂无白噪音</b>调整分类/权限筛选或点击右上角「新增白噪音」上传 MP3 循环声景</div>'
         }
       </div>
     </div>
@@ -5302,6 +5402,22 @@ function renderAmbientView(el) {
     btn.onclick = () => {
       state.ambientCategory = btn.dataset.acat;
       renderAmbientView(el);
+    };
+  });
+
+  const ambAccessSelect = $('#amb-access', el);
+  if (ambAccessSelect) {
+    ambAccessSelect.onchange = (e) => {
+      state.ambientAccess = e.target.value;
+      renderAmbientView(el);
+    };
+  }
+
+  $$('[data-set-ambient-free]', el).forEach((btn) => {
+    btn.onclick = () => {
+      const id = btn.dataset.setAmbientFree;
+      const nextIsFree = btn.dataset.freeVal === 'true';
+      toggleAmbientFreeStatus(id, nextIsFree, btn);
     };
   });
 
@@ -5394,6 +5510,7 @@ function openAmbientDrawer(existing) {
     music_duck_ratio: existing?.music_duck_ratio != null ? Number(existing.music_duck_ratio) : 0.38,
     sort_order: existing?.sort_order ?? maxSort + 10,
     is_active: existing ? existing.is_active !== false : true,
+    is_free: existing ? isAmbientFree(existing) : true,
   };
 
   openDrawer(
@@ -5426,6 +5543,17 @@ function openAmbientDrawer(existing) {
           <div class="form-row">
             <label>排序权重 <span class="muted">越小越靠前</span></label>
             <input type="number" id="a-sort" value="${draft.sort_order}" />
+          </div>
+        </div>
+        <div class="form-row">
+          <label>收听权限（免费 / VIP 专属） <span class="muted" id="a-access-hint">${draft.is_free ? '所有用户免费收听与混音' : '仅 VIP 会员可完整使用'}</span></label>
+          <div class="access-drawer-seg" id="a-access-seg" role="group" aria-label="收听权限（免费 / VIP 专属）">
+            <button type="button" class="access-drawer-btn free ${draft.is_free ? 'on' : ''}" data-amb-drawer-free="true">
+              ${ic('unlock', 14)} 免费开放（所有用户可听）
+            </button>
+            <button type="button" class="access-drawer-btn vip ${!draft.is_free ? 'on' : ''}" data-amb-drawer-free="false">
+              ${ic('crown', 14)} VIP 会员专属
+            </button>
           </div>
         </div>
         <div class="toggle-bar">
@@ -5584,6 +5712,19 @@ function openAmbientDrawer(existing) {
   $('#a-duck').oninput = () => {
     $('#a-duck-label').textContent = `${$('#a-duck').value}%`;
   };
+
+  $$('[data-amb-drawer-free]').forEach((btn) => {
+    btn.onclick = () => {
+      draft.is_free = btn.dataset.ambDrawerFree === 'true';
+      $$('[data-amb-drawer-free]').forEach((b) => {
+        b.classList.toggle('on', (b.dataset.ambDrawerFree === 'true') === draft.is_free);
+      });
+      const hint = $('#a-access-hint');
+      if (hint) {
+        hint.textContent = draft.is_free ? '所有用户免费收听与混音' : '仅 VIP 会员可完整使用';
+      }
+    };
+  });
 
   $('#a-sw-active').onclick = () => {
     draft.is_active = !draft.is_active;
@@ -5784,15 +5925,25 @@ function openAmbientDrawer(existing) {
       music_duck_ratio: Number((Number($('#a-duck').value) / 100).toFixed(2)),
       sort_order: Math.round(Number($('#a-sort').value) || 0),
       is_active: draft.is_active,
+      is_free: Boolean(draft.is_free),
     };
 
     const saveBtn = $('#dr-save');
     saveBtn.disabled = true;
     saveBtn.textContent = '保存中…';
-    const { data, error } = isEdit
+    let res = isEdit
       ? await supabase.from('ambient_sounds').update(payload).eq('id', existing.id).select().single()
       : await supabase.from('ambient_sounds').insert(payload).select().single();
+    let omittedIsFree = false;
+    if (res.error && isMissingSchemaError(res.error, 'is_free')) {
+      const { is_free: _ignored, ...fallbackPayload } = payload;
+      res = isEdit
+        ? await supabase.from('ambient_sounds').update(fallbackPayload).eq('id', existing.id).select().single()
+        : await supabase.from('ambient_sounds').insert(fallbackPayload).select().single();
+      omittedIsFree = true;
+    }
 
+    const { data, error } = res;
     if (error) {
       toast(`保存失败：${error.message}`);
       saveBtn.disabled = false;
@@ -5806,7 +5957,13 @@ function openAmbientDrawer(existing) {
       state.ambientSounds = [...state.ambientSounds, data];
     }
     closeDrawer();
-    toast(isEdit ? `白噪音「${data.name}」已更新` : `白噪音「${data.name}」已创建`);
+    toast(
+      omittedIsFree
+        ? `白噪音「${data.name}」已保存（数据库尚未执行 0014_ambient_sounds_is_free.sql 迁移，已跳过 VIP 权限字段）`
+        : isEdit
+          ? `白噪音「${data.name}」已更新`
+          : `白噪音「${data.name}」已创建`,
+    );
     renderWorkspace();
   };
 }
@@ -6346,12 +6503,16 @@ function openComboDrawer(existing) {
   };
 }
 
-/* ---------------- 页面：会员与收费（app_settings.vip_membership + tracks.is_free） ---------------- */
+/* ---------------- 页面：会员与收费（app_settings.vip_membership + tracks.is_free + ambient_sounds.is_free） ---------------- */
 function renderVipView(el) {
   const vip = parseVipMembershipSettings(state.vipSettings);
   const totalTracks = state.tracks.length;
   const freeTrackCount = state.tracks.filter((t) => isTrackFree(t)).length;
   const vipTrackCount = totalTracks - freeTrackCount;
+
+  const totalAmbients = state.ambientSounds.length;
+  const freeAmbientCount = state.ambientSounds.filter((a) => isAmbientFree(a)).length;
+  const vipAmbientCount = totalAmbients - freeAmbientCount;
 
   const kw = state.vipTrackSearch.trim().toLowerCase();
   const filteredTracks = [...state.tracks]
@@ -6363,6 +6524,20 @@ function renderVipView(el) {
       if (kw) {
         const hay = [t.title, t.artist, t.instrument, sceneNameById(t.scene_id)].join(' ').toLowerCase();
         if (!hay.includes(kw)) return false;
+      }
+      return true;
+    });
+
+  const ambKw = state.vipAmbientSearch.trim().toLowerCase();
+  const filteredAmbients = [...state.ambientSounds]
+    .sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0) || String(a.id).localeCompare(String(b.id)))
+    .filter((a) => {
+      const free = isAmbientFree(a);
+      if (state.vipAmbientAccessFilter === 'free' && !free) return false;
+      if (state.vipAmbientAccessFilter === 'vip' && free) return false;
+      if (ambKw) {
+        const hay = [a.name, a.subtitle, a.id, ambientCategoryLabel(a.category)].join(' ').toLowerCase();
+        if (!hay.includes(ambKw)) return false;
       }
       return true;
     });
@@ -6402,8 +6577,8 @@ function renderVipView(el) {
               <div class="muted" style="font-size:12px" id="vip-enabled-desc">
                 ${
                   vip.enabled
-                    ? '非会员播放标记为「会员专享 VIP」的歌曲时，将按下方试听秒数拦截并弹出会员开通窗'
-                    : '已关闭会员拦截：所有曲目对全站用户临时免费畅听，保留下方套餐配置'
+                    ? '非会员播放标记为「VIP 专属」的歌曲或白噪音时，将按下方试听秒数拦截并弹出会员开通窗'
+                    : '已关闭会员拦截：所有曲目与白噪音对全站用户临时免费畅听，保留下方套餐配置'
                 }
               </div>
             </div>
@@ -6649,6 +6824,96 @@ function renderVipView(el) {
       </div>
     </section>
 
+    <!-- Card B2: 白噪音免费 / VIP 快捷配置 -->
+    <section class="card vip-card mt" id="vip-card-ambient">
+      <div class="card-h vip-card-head">
+        <div>
+          <h2>白噪音免费 / VIP 快捷配置</h2>
+          <div class="sub">哪款白噪音免费开放、哪款仅限 VIP 会员专属，一键点击即刻写入线上 <code>ambient_sounds.is_free</code></div>
+        </div>
+        <div class="grow"></div>
+        <span class="pill sky num">免费 ${freeAmbientCount} 个 / VIP ${vipAmbientCount} 个（共 ${totalAmbients} 个）</span>
+      </div>
+
+      <div class="card-b">
+        <div class="toolbar">
+          <label class="field">
+            ${ic('search', 15)}
+            <input type="text" id="vip-amb-search" value="${esc(state.vipAmbientSearch)}" placeholder="搜索白噪音名称、副标题、ID…" />
+          </label>
+          <div class="seg" role="tablist" aria-label="按白噪音收费权限筛选">
+            <button type="button" class="${state.vipAmbientAccessFilter === 'all' ? 'on' : ''}" data-vip-amb-filter="all">全部 (${totalAmbients})</button>
+            <button type="button" class="${state.vipAmbientAccessFilter === 'free' ? 'on' : ''}" data-vip-amb-filter="free">免费开放 (${freeAmbientCount})</button>
+            <button type="button" class="${state.vipAmbientAccessFilter === 'vip' ? 'on' : ''}" data-vip-amb-filter="vip">VIP 专属 (${vipAmbientCount})</button>
+          </div>
+          <div class="grow"></div>
+          ${
+            vipAmbientCount > 0
+              ? `<button type="button" class="btn sm" id="btn-vip-amb-all-free">${ic('unlock', 13)} 一键全部设为免费</button>`
+              : ''
+          }
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>白噪音</th>
+                <th>分类</th>
+                <th>启用状态</th>
+                <th>收费权限（点击即时生效）</th>
+                <th class="r">详情</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${
+                filteredAmbients.length
+                  ? filteredAmbients
+                      .map((a) => {
+                        const free = isAmbientFree(a);
+                        return `
+                          <tr>
+                            <td>
+                              <div class="cell-media">
+                                ${renderThumb(a.cover_url, a.name, a.category === 'baby' ? '#F3E5DE' : '#DCEBE4')}
+                                <div>
+                                  <div class="cell-title-row">
+                                    <b>${esc(a.name)}</b>
+                                    ${
+                                      free
+                                        ? '<span class="pill good pill-inline">免费</span>'
+                                        : `<span class="pill vip-warm pill-inline">${ic('crown', 11)} VIP 专属</span>`
+                                    }
+                                    ${isRemoteUrl(a.video_url) ? `<span class="pill dark pill-inline">${ic('video', 11)} 动态视频</span>` : ''}
+                                  </div>
+                                  <small>${esc(a.subtitle || '—')} · <code>${esc(a.id)}</code></small>
+                                </div>
+                              </div>
+                            </td>
+                            <td>
+                              <span class="pill ${a.category === 'baby' ? 'coral' : 'sky'}">${esc(ambientCategoryLabel(a.category))}</span>
+                            </td>
+                            <td>
+                              <span class="pill ${a.is_active ? 'good' : ''}">${a.is_active ? '已启用' : '已停用'}</span>
+                            </td>
+                            <td>
+                              ${renderAmbientAccessTogglePillHtml(a, false)}
+                            </td>
+                            <td class="r">
+                              <button type="button" class="btn ghost sm" data-vip-edit-amb="${esc(a.id)}">${ic('edit', 13)} 编辑</button>
+                            </td>
+                          </tr>
+                        `;
+                      })
+                      .join('')
+                  : '<tr><td colspan="5"><div class="empty"><b>没有符合条件的白噪音</b>试试清除搜索词或切换筛选标签</div></td></tr>'
+              }
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
     <!-- Card C: 会员激活码生成与微信支付订单记录 -->
     <section class="card vip-card mt" id="vip-card-codes-orders">
       <div class="card-h vip-card-head">
@@ -6858,8 +7123,8 @@ function renderVipView(el) {
     }
     if (enabledDesc) {
       enabledDesc.textContent = draftVip.enabled
-        ? '非会员播放标记为「会员专享 VIP」的歌曲时，将按下方试听秒数拦截并弹出会员开通窗'
-        : '已关闭会员拦截：所有曲目对全站用户临时免费畅听，保留下方套餐配置';
+        ? '非会员播放标记为「VIP 专属」的歌曲或白噪音时，将按下方试听秒数拦截并弹出会员开通窗'
+        : '已关闭会员拦截：所有曲目与白噪音对全站用户临时免费畅听，保留下方套餐配置';
     }
   };
 
@@ -7085,6 +7350,75 @@ function renderVipView(el) {
             }
           });
           toast(`已将 ${lockedIds.length} 首歌曲全部设为免费畅听`);
+          renderWorkspace();
+        },
+      });
+    };
+  }
+
+  // ---------- Card B2 interactions (白噪音免费 / VIP 快捷配置) ----------
+  const vipAmbSearch = $('#vip-amb-search', el);
+  if (vipAmbSearch) {
+    vipAmbSearch.oninput = (e) => {
+      state.vipAmbientSearch = e.target.value;
+      renderVipView(el);
+      const input = $('#vip-amb-search', el);
+      if (input) {
+        input.focus();
+        input.setSelectionRange(input.value.length, input.value.length);
+      }
+    };
+  }
+
+  $$('[data-vip-amb-filter]', el).forEach((btn) => {
+    btn.onclick = () => {
+      state.vipAmbientAccessFilter = btn.dataset.vipAmbFilter;
+      renderVipView(el);
+    };
+  });
+
+  $$('[data-set-ambient-free]', el).forEach((btn) => {
+    btn.onclick = () => {
+      const id = btn.dataset.setAmbientFree;
+      const nextIsFree = btn.dataset.freeVal === 'true';
+      toggleAmbientFreeStatus(id, nextIsFree, btn);
+    };
+  });
+
+  $$('[data-vip-edit-amb]', el).forEach((btn) => {
+    btn.onclick = () => {
+      const item = state.ambientSounds.find((a) => a.id === btn.dataset.vipEditAmb);
+      if (item) openAmbientDrawer(item);
+    };
+  });
+
+  const allAmbFreeBtn = $('#btn-vip-amb-all-free', el);
+  if (allAmbFreeBtn) {
+    allAmbFreeBtn.onclick = () => {
+      const lockedIds = state.ambientSounds.filter((a) => !isAmbientFree(a)).map((a) => a.id);
+      if (!lockedIds.length) return;
+      openConfirm({
+        title: `将全部 ${lockedIds.length} 个 VIP 白噪音恢复为免费开放？`,
+        message: '执行后所有白噪音都将标记为「免费开放」，所有用户可直接收听与混音。',
+        confirmLabel: '确认全部设为免费',
+        danger: false,
+        onConfirm: async () => {
+          const { error } = await supabase
+            .from('ambient_sounds')
+            .update({ is_free: true })
+            .in('id', lockedIds);
+          if (error) {
+            if (isMissingSchemaError(error, 'is_free')) {
+              throw new Error('请先在 Supabase 执行 0014_ambient_sounds_is_free.sql 迁移以启用 ambient_sounds.is_free 字段');
+            }
+            throw error;
+          }
+          state.ambientSounds.forEach((a) => {
+            if (lockedIds.includes(a.id)) {
+              a.is_free = true;
+            }
+          });
+          toast(`已将 ${lockedIds.length} 个白噪音全部设为免费开放`);
           renderWorkspace();
         },
       });

@@ -671,6 +671,16 @@ textarea {
   color: #ffffff;
 }
 
+.pill.vip-warm {
+  background: linear-gradient(135deg, #fff1e4 0%, #fde1cf 100%);
+  color: #b44b24;
+  border: 1px solid rgba(224, 116, 78, 0.3);
+}
+
+.pill.vip-warm svg {
+  flex: none;
+}
+
 .pill-inline {
   padding: 2px 7px;
   font-size: 11px;
@@ -1155,12 +1165,16 @@ th.r {
 .modal-mask {
   position: fixed;
   inset: 0;
-  background: rgba(14, 17, 24, 0.28);
-  backdrop-filter: blur(2px);
+  background: rgba(14, 17, 24, 0.18);
   opacity: 0;
   pointer-events: none;
   transition: opacity 0.2s ease;
   z-index: 30;
+}
+
+.modal-mask {
+  background: rgba(14, 17, 24, 0.28);
+  backdrop-filter: blur(2px);
 }
 
 .drawer-mask.open,
@@ -2496,7 +2510,7 @@ th.r {
 }
 
 .ambient-inline-audio {
-  width: 210px;
+  width: 176px;
   max-width: 100%;
   height: 32px;
   vertical-align: middle;
@@ -2518,7 +2532,7 @@ th.r {
   display: flex;
   flex-direction: column;
   gap: 7px;
-  min-width: 190px;
+  min-width: 148px;
 }
 
 .vol-meter-row {
@@ -2784,6 +2798,10 @@ th.r {
 }
 
 .access-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
   border: 0;
   background: transparent;
   height: 26px;
@@ -2795,6 +2813,10 @@ th.r {
   cursor: pointer;
   white-space: nowrap;
   transition: background 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.access-pill-btn svg {
+  flex: none;
 }
 
 .access-pill-seg.compact .access-pill-btn {
@@ -2818,6 +2840,12 @@ th.r {
   background: var(--charcoal);
   color: #ffffff;
   box-shadow: 0 1px 3px rgba(14, 19, 32, 0.16);
+}
+
+.access-pill-btn.vip-warm.on {
+  background: linear-gradient(135deg, #e0744e 0%, #c98632 100%);
+  color: #ffffff;
+  box-shadow: 0 2px 6px rgba(224, 116, 78, 0.28);
 }
 
 .access-pill-btn[disabled] {
