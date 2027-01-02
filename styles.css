@@ -2611,6 +2611,114 @@ th.r {
 }
 
 /* ---------- 会员与收费模块 ---------- */
+.vip-remote-switch-card {
+  border-width: 1.5px;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.vip-remote-switch-card.is-review-safe {
+  border-color: rgba(56, 107, 88, 0.28);
+  background: linear-gradient(180deg, #ffffff 0%, #f6fbf8 100%);
+}
+
+.vip-remote-switch-card.is-live {
+  border-color: rgba(224, 116, 78, 0.36);
+  background: linear-gradient(180deg, #ffffff 0%, #fff8f3 100%);
+  box-shadow: 0 8px 26px rgba(224, 116, 78, 0.08);
+}
+
+.vip-remote-card-body {
+  padding-top: 14px;
+}
+
+.vip-remote-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  flex-wrap: wrap;
+  padding: 16px 18px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.85);
+}
+
+.vip-remote-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  flex: 1 1 460px;
+}
+
+.switch.switch-lg {
+  width: 52px;
+  height: 28px;
+  margin-top: 2px;
+}
+
+.switch.switch-lg::after {
+  width: 24px;
+  height: 24px;
+}
+
+.switch.switch-lg.on {
+  background: linear-gradient(135deg, #e0744e 0%, #c98632 100%);
+}
+
+.switch.switch-lg.on::after {
+  transform: translateX(24px);
+}
+
+.vip-remote-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.vip-remote-headline {
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--ink);
+  line-height: 1.35;
+}
+
+.vip-remote-desc {
+  font-size: 13px;
+  color: var(--ink-2);
+  line-height: 1.55;
+}
+
+.vip-remote-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.vip-direct-pay-box {
+  padding: 14px 16px;
+  border-radius: var(--r-md);
+  border: 1px solid rgba(224, 116, 78, 0.22);
+  background: linear-gradient(135deg, #fffaf6 0%, #fafbfd 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.vip-direct-pay-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.vip-direct-pay-title svg {
+  color: var(--coral);
+  flex: none;
+}
+
 .vip-card-head {
   align-items: flex-start;
   flex-wrap: wrap;

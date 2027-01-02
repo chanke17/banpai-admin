@@ -77,11 +77,13 @@ function describeReverbPreset(enabled, pct) {
 
 const DEFAULT_VIP_MEMBERSHIP_SETTINGS = {
   enabled: true,
+  weapp_billing_enabled: false,
   free_preview_seconds: 15,
   plans: [
     {
       id: 'monthly',
       name: '月度会员',
+      price: 19.9,
       price_fen: 1990,
       original_price_fen: 2990,
       duration_days: 30,
@@ -91,6 +93,7 @@ const DEFAULT_VIP_MEMBERSHIP_SETTINGS = {
     {
       id: 'yearly',
       name: '年度会员',
+      price: 98,
       price_fen: 9800,
       original_price_fen: 19800,
       duration_days: 365,
@@ -100,6 +103,7 @@ const DEFAULT_VIP_MEMBERSHIP_SETTINGS = {
     {
       id: 'lifetime',
       name: '畅听永久卡',
+      price: 168,
       price_fen: 16800,
       original_price_fen: 36800,
       duration_days: 36500,
@@ -107,9 +111,6 @@ const DEFAULT_VIP_MEMBERSHIP_SETTINGS = {
       enabled: true,
     },
   ],
-  ios_guide_title: 'iOS 端会员开通指引',
-  ios_guide_text:
-    '由于微信平台运营规范，iOS 端小程序暂不支持直接支付虚拟会员。请联系客服获取会员激活码，或在下方直接输入激活码解锁全部曲库。',
 };
 
 function isTrackFree(track) {
@@ -170,9 +171,23 @@ function parseVipMembershipSettings(raw) {
   const rawPlans = Array.isArray(src.plans) ? src.plans : [];
   const plans = DEFAULT_VIP_MEMBERSHIP_SETTINGS.plans.map((def) => {
     const matched = rawPlans.find((p) => p && p.id === def.id) || {};
-    const priceFen = Number.isFinite(Number(matched.price_fen))
+    const hasPriceFen =
+      matched.price_fen !== undefined &&
+      matched.price_fen !== null &&
+      matched.price_fen !== '' &&
+      Number.isFinite(Number(matched.price_fen)) &&
+      Math.round(Number(matched.price_fen)) >= 1;
+    const hasPriceYuan =
+      matched.price !== undefined &&
+      matched.price !== null &&
+      matched.price !== '' &&
+      Number.isFinite(Number(matched.price)) &&
+      Math.round(Number(matched.price) * 100) >= 1;
+    const priceFen = hasPriceFen
       ? Math.max(1, Math.round(Number(matched.price_fen)))
-      : def.price_fen;
+      : hasPriceYuan
+        ? Math.max(1, Math.round(Number(matched.price) * 100))
+        : def.price_fen;
     const origFen = Number.isFinite(Number(matched.original_price_fen))
       ? Math.max(0, Math.round(Number(matched.original_price_fen)))
       : def.original_price_fen;
@@ -182,6 +197,7 @@ function parseVipMembershipSettings(raw) {
     return {
       id: def.id,
       name: typeof matched.name === 'string' && matched.name.trim() ? matched.name.trim() : def.name,
+      price: Number((priceFen / 100).toFixed(2)),
       price_fen: priceFen,
       original_price_fen: origFen,
       duration_days: durationDays,
@@ -192,16 +208,9 @@ function parseVipMembershipSettings(raw) {
 
   return {
     enabled: typeof src.enabled === 'boolean' ? src.enabled : DEFAULT_VIP_MEMBERSHIP_SETTINGS.enabled,
+    weapp_billing_enabled: typeof src.weapp_billing_enabled === 'boolean' ? src.weapp_billing_enabled : false,
     free_preview_seconds: freePreviewSeconds,
     plans,
-    ios_guide_title:
-      typeof src.ios_guide_title === 'string' && src.ios_guide_title.trim()
-        ? src.ios_guide_title.trim()
-        : DEFAULT_VIP_MEMBERSHIP_SETTINGS.ios_guide_title,
-    ios_guide_text:
-      typeof src.ios_guide_text === 'string' && src.ios_guide_text.trim()
-        ? src.ios_guide_text.trim()
-        : DEFAULT_VIP_MEMBERSHIP_SETTINGS.ios_guide_text,
   };
 }
 
@@ -1996,11 +2005,13 @@ function renderWorkspace() {
             if (key === 'tracks') badge = `<span class="count">${state.tracks.length}</span>`;
             if (key === 'onboarding') badge = `<span class="count">${activeOnboardingCount}</span>`;
             if (key === 'vip') {
-              const vipLabel = state.vipSettings.enabled
-                ? totalVipItemCount > 0
-                  ? `VIP ${totalVipItemCount}`
-                  : '已开启'
-                : '已关闭';
+              const vipLabel = !state.vipSettings.weapp_billing_enabled
+                ? '提审隐藏'
+                : state.vipSettings.enabled
+                  ? totalVipItemCount > 0
+                    ? `VIP ${totalVipItemCount}`
+                    : '收款中'
+                  : '已关闭';
               badge = `<span class="count">${vipLabel}</span>`;
             }
             if (key === 'diary' && pendingDiaries + pendingReports > 0) {
@@ -6550,15 +6561,67 @@ function renderVipView(el) {
   const previewPresets = [0, 15, 30, 60];
 
   el.innerHTML = `
-    <!-- Card A: 会员收费总开关与套餐定价 -->
-    <section class="card vip-card" id="vip-card-pricing">
+    <!-- Top Control Card: 微信小程序会员收费总开关（远程实时生效） -->
+    <section
+      class="card vip-card vip-remote-switch-card ${vip.weapp_billing_enabled ? 'is-live' : 'is-review-safe'}"
+      id="vip-card-weapp-remote-switch"
+    >
       <div class="card-h vip-card-head">
         <div>
-          <h2>会员收费总开关与套餐定价</h2>
-          <div class="sub">自由调整小程序会员拦截开关、非会员免费试听秒数及三档套餐价格（支持 0.01 元起实测），保存后实时同步至小程序</div>
+          <h2>微信小程序会员收费总开关（远程实时生效）</h2>
+          <div class="sub">
+            远程控制键 <code>app_settings.vip_membership.weapp_billing_enabled</code>（未配置时默认关闭），点击开关立即写入线上并实时生效
+          </div>
         </div>
         <div class="grow"></div>
-        <span class="pill ${vip.enabled ? 'coral' : ''}" id="vip-master-pill">${vip.enabled ? '收费拦截已开启' : '全站免费模式'}</span>
+        <span class="pill ${vip.weapp_billing_enabled ? 'vip-warm' : 'good'}" id="vip-weapp-remote-pill">
+          ${vip.weapp_billing_enabled ? `${ic('crown', 12)} 线上直接收款模式 · 已开启` : `${ic('unlock', 12)} 提审保护模式 · 已关闭`}
+        </span>
+      </div>
+
+      <div class="card-b vip-remote-card-body">
+        <div class="vip-remote-banner">
+          <div class="vip-remote-main">
+            <button
+              type="button"
+              class="switch switch-lg ${vip.weapp_billing_enabled ? 'on' : ''}"
+              id="vip-weapp-remote-switch"
+              role="switch"
+              aria-checked="${vip.weapp_billing_enabled ? 'true' : 'false'}"
+              aria-label="微信小程序会员收费总开关（远程实时生效）"
+            ></button>
+            <div class="vip-remote-copy">
+              <div class="vip-remote-headline" id="vip-weapp-remote-title">
+                ${vip.weapp_billing_enabled ? '开启态（线上直接收款模式）' : '关闭态（提审保护模式）'}
+              </div>
+              <div class="vip-remote-desc" id="vip-weapp-remote-desc">
+                ${
+                  vip.weapp_billing_enabled
+                    ? 'iOS 与安卓微信小程序均直接拉起普通微信支付（商户号 1114070340）收款，下方套餐价格随时修改实时生效'
+                    : '小程序端隐藏全部会员卡片、VIP 角标与付费弹窗，全站曲目与白噪音免费畅听（提审期间请保持关闭）'
+                }
+              </div>
+            </div>
+          </div>
+
+          <div class="vip-remote-meta">
+            <span class="pill dark">微信支付商户号 1114070340</span>
+            <span class="pill sky">iOS + 安卓直连普通 JSAPI</span>
+            <span class="pill">任意改价 · 0ms 生效</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Card A: 套餐实时定价与试听规则 -->
+    <section class="card vip-card mt" id="vip-card-pricing">
+      <div class="card-h vip-card-head">
+        <div>
+          <h2>套餐实时定价与试听规则</h2>
+          <div class="sub">支持任意金额自由定价（如 0.01、9.9、12.8、19.9、28.88、98、168 元，无苹果档位限制），保存后下一笔微信支付立即生效</div>
+        </div>
+        <div class="grow"></div>
+        <span class="pill ${vip.enabled ? 'coral' : ''}" id="vip-master-pill">${vip.enabled ? '试听拦截已开启' : '全站免费试听'}</span>
       </div>
 
       <div class="card-b vip-card-body">
@@ -6707,21 +6770,13 @@ function renderVipView(el) {
             .join('')}
         </div>
 
-        <div class="vip-ios-guide-box">
-          <div class="form-grid-2">
-            <div class="form-row">
-              <label for="vip-ios-title">iOS 端合规指引标题</label>
-              <input type="text" id="vip-ios-title" value="${esc(vip.ios_guide_title)}" placeholder="iOS 端会员开通指引" />
-            </div>
-            <div class="form-row" style="justify-content:flex-end">
-              <div class="muted" style="font-size:12px;line-height:1.55">
-                符合微信小程序 iOS 虚拟支付规范：iOS 用户端自动隐藏直接微信支付入口，引导通过下方生成的激活码解锁。
-              </div>
-            </div>
+        <div class="vip-direct-pay-box">
+          <div class="vip-direct-pay-title">
+            ${ic('crown', 14)}
+            <span>全平台直连普通微信支付（商户号 1114070340 · iOS / 安卓一致体验）</span>
           </div>
-          <div class="form-row" style="margin-top:10px">
-            <label for="vip-ios-text">iOS 端合规指引文案</label>
-            <textarea id="vip-ios-text" rows="2" placeholder="由于微信平台运营规范，iOS 端小程序暂不支持直接支付虚拟会员…">${esc(vip.ios_guide_text)}</textarea>
+          <div class="muted" style="font-size:12.5px;line-height:1.6">
+            当顶部「微信小程序会员收费总开关」开启后，iOS 与安卓微信小程序均直接调用商户号 <code>1114070340</code> 发起普通微信支付（JSAPI APIv3），无需配置虚拟支付固定档位；任意修改上方金额（精确到分，最低 ¥0.01）并保存后，前端展示与后台下单金额即刻同步。
           </div>
         </div>
 
@@ -6919,7 +6974,7 @@ function renderVipView(el) {
       <div class="card-h vip-card-head">
         <div>
           <h2>会员激活码生成与微信支付订单记录</h2>
-          <div class="sub">为 iOS 端用户或客服渠道批量生成会员激活码，并实时查看小程序微信支付订单明细</div>
+          <div class="sub">为活动赠卡或客服渠道批量生成会员激活码，并实时查看 iOS 与安卓端小程序微信支付订单明细</div>
         </div>
         <div class="grow"></div>
         <button type="button" class="btn sm" id="btn-vip-refresh-records" ${state.vipLoadingRecords ? 'disabled' : ''}>
@@ -6932,7 +6987,7 @@ function renderVipView(el) {
         <div class="vip-subpanel">
           <div class="vip-subpanel-head">
             <div>
-              <h3>会员激活码（iOS 端合规开通 / 客服发放）</h3>
+              <h3>会员激活码（活动赠卡 / 客服发放）</h3>
               <span class="muted" style="font-size:12px">
                 共 ${state.vipRedeemCodes.length} 个最近记录 · 待核销 <b>${unusedCodesCount}</b> 个
               </span>
@@ -6961,7 +7016,7 @@ function renderVipView(el) {
             </label>
             <label class="field vip-note-field">
               <span class="muted">备注</span>
-              <input type="text" id="vip-gen-note" placeholder="选填，如：iOS 客服发放 / 活动赠卡" />
+              <input type="text" id="vip-gen-note" placeholder="选填，如：活动赠卡 / 客服发放" />
             </label>
             <button type="button" class="btn primary" id="btn-gen-vip-codes">${ic('plus', 14)} 批量生成激活码</button>
           </div>
@@ -7097,20 +7152,134 @@ function renderVipView(el) {
                   </table>
                 </div>
               `
-                  : '<div class="empty" style="padding:28px 16px"><b>暂无微信支付订单</b>用户在安卓/鸿蒙端小程序完成会员支付后，订单将自动同步至此</div>'
+                  : '<div class="empty" style="padding:28px 16px"><b>暂无微信支付订单</b>用户在 iOS / 安卓 / 鸿蒙端小程序完成微信支付后，订单将自动同步至此</div>'
           }
         </div>
       </div>
     </section>
   `;
 
-  // ---------- Card A interactions ----------
+  // ---------- Top Remote Switch + Card A interactions ----------
   const draftVip = parseVipMembershipSettings(state.vipSettings);
+  const remoteSwitchBtn = $('#vip-weapp-remote-switch', el);
   const enabledSw = $('#vip-enabled-switch', el);
   const masterPill = $('#vip-master-pill', el);
   const enabledDesc = $('#vip-enabled-desc', el);
   const previewSecInput = $('#vip-preview-sec', el);
   const secPresetBtns = $$('[data-vip-sec-preset]', el);
+
+  const collectVipPayloadFromForm = ({ overrideWeappBillingEnabled } = {}) => {
+    const secVal = Number(previewSecInput?.value);
+    const freePreviewSeconds = Number.isFinite(secVal)
+      ? Math.max(0, Math.min(120, Math.round(secVal)))
+      : draftVip.free_preview_seconds;
+    const nextPlans = [];
+    for (const basePlan of draftVip.plans) {
+      const card = $(`[data-plan-card="${basePlan.id}"]`, el);
+      const name = $(`[data-plan-field="name"][data-plan-id="${basePlan.id}"]`, card)?.value.trim() || basePlan.name;
+      const priceFen = yuanInputToFen(
+        $(`[data-plan-field="price_yuan"][data-plan-id="${basePlan.id}"]`, card)?.value,
+        { minFen: 1, allowZero: false },
+      );
+      if (priceFen === null) {
+        return {
+          error: `套餐「${name}」收费价格无效，请输入不低于 0.01 元的金额`,
+          focusEl: $(`[data-plan-field="price_yuan"][data-plan-id="${basePlan.id}"]`, card),
+        };
+      }
+      const origFen = yuanInputToFen(
+        $(`[data-plan-field="original_price_yuan"][data-plan-id="${basePlan.id}"]`, card)?.value,
+        { minFen: 0, allowZero: true },
+      );
+      if (origFen === null) {
+        return {
+          error: `套餐「${name}」划线原价无效，请输入有效金额`,
+          focusEl: $(`[data-plan-field="original_price_yuan"][data-plan-id="${basePlan.id}"]`, card),
+        };
+      }
+      const rawDays = Number($(`[data-plan-field="duration_days"][data-plan-id="${basePlan.id}"]`, card)?.value);
+      if (!Number.isFinite(rawDays) || Math.round(rawDays) < 1) {
+        return {
+          error: `套餐「${name}」有效天数必须为大于等于 1 的整数`,
+          focusEl: $(`[data-plan-field="duration_days"][data-plan-id="${basePlan.id}"]`, card),
+        };
+      }
+      const badge = $(`[data-plan-field="badge"][data-plan-id="${basePlan.id}"]`, card)?.value.trim() || '';
+      const exactPrice = Number((priceFen / 100).toFixed(2));
+      nextPlans.push({
+        id: basePlan.id,
+        name,
+        price: exactPrice,
+        price_fen: Math.round(Number(exactPrice) * 100),
+        original_price_fen: origFen,
+        duration_days: Math.round(rawDays),
+        badge,
+        enabled: Boolean(basePlan.enabled),
+      });
+    }
+
+    const weappBillingEnabled =
+      typeof overrideWeappBillingEnabled === 'boolean'
+        ? overrideWeappBillingEnabled
+        : Boolean(draftVip.weapp_billing_enabled);
+
+    return {
+      value: {
+        enabled: Boolean(draftVip.enabled),
+        weapp_billing_enabled: weappBillingEnabled,
+        free_preview_seconds: freePreviewSeconds,
+        plans: nextPlans,
+      },
+    };
+  };
+
+  if (remoteSwitchBtn) {
+    remoteSwitchBtn.onclick = async () => {
+      const nextWeappEnabled = !draftVip.weapp_billing_enabled;
+      const collected = collectVipPayloadFromForm({ overrideWeappBillingEnabled: nextWeappEnabled });
+      const nextValue = collected.error
+        ? {
+            ...parseVipMembershipSettings(state.vipSettings),
+            weapp_billing_enabled: nextWeappEnabled,
+          }
+        : collected.value;
+
+      remoteSwitchBtn.disabled = true;
+      try {
+        const nowIso = new Date().toISOString();
+        const { data, error } = await supabase
+          .from('app_settings')
+          .upsert(
+            {
+              key: 'vip_membership',
+              value: nextValue,
+              updated_at: nowIso,
+            },
+            { onConflict: 'key' },
+          )
+          .select('key, value, updated_at')
+          .single();
+        if (error) {
+          toast(`切换远程开关失败：${error.message}`);
+          return;
+        }
+        state.vipSettings = parseVipMembershipSettings(data?.value || nextValue);
+        state.vipSettingsUpdatedAt = data?.updated_at || nowIso;
+        toast(
+          state.vipSettings.weapp_billing_enabled
+            ? '已开启线上直接收款模式（iOS / 安卓直连微信支付 1114070340，实时生效）'
+            : '已切换为提审保护模式（小程序隐藏全部付费入口，实时生效）',
+        );
+        renderWorkspace();
+      } catch (err) {
+        toast(`切换远程开关失败：${err?.message || err}`);
+      } finally {
+        if (remoteSwitchBtn.isConnected) {
+          remoteSwitchBtn.disabled = false;
+        }
+      }
+    };
+  }
 
   const syncMasterUi = () => {
     if (enabledSw) {
@@ -7118,7 +7287,7 @@ function renderVipView(el) {
       enabledSw.setAttribute('aria-checked', draftVip.enabled ? 'true' : 'false');
     }
     if (masterPill) {
-      masterPill.textContent = draftVip.enabled ? '收费拦截已开启' : '全站免费模式';
+      masterPill.textContent = draftVip.enabled ? '试听拦截已开启' : '全站免费试听';
       masterPill.className = `pill ${draftVip.enabled ? 'coral' : ''}`;
     }
     if (enabledDesc) {
@@ -7201,60 +7370,13 @@ function renderVipView(el) {
   const saveVipBtn = $('#btn-save-vip-settings', el);
   if (saveVipBtn) {
     saveVipBtn.onclick = async () => {
-      const secVal = Number(previewSecInput?.value);
-      const freePreviewSeconds = Number.isFinite(secVal) ? Math.max(0, Math.min(120, Math.round(secVal))) : 15;
-      const nextPlans = [];
-      for (const basePlan of draftVip.plans) {
-        const card = $(`[data-plan-card="${basePlan.id}"]`, el);
-        const name = $(`[data-plan-field="name"][data-plan-id="${basePlan.id}"]`, card)?.value.trim() || basePlan.name;
-        const priceFen = yuanInputToFen(
-          $(`[data-plan-field="price_yuan"][data-plan-id="${basePlan.id}"]`, card)?.value,
-          { minFen: 1, allowZero: false },
-        );
-        if (priceFen === null) {
-          toast(`套餐「${name}」收费价格无效，请输入不低于 0.01 元的金额`);
-          $(`[data-plan-field="price_yuan"][data-plan-id="${basePlan.id}"]`, card)?.focus();
-          return;
-        }
-        const origFen = yuanInputToFen(
-          $(`[data-plan-field="original_price_yuan"][data-plan-id="${basePlan.id}"]`, card)?.value,
-          { minFen: 0, allowZero: true },
-        );
-        if (origFen === null) {
-          toast(`套餐「${name}」划线原价无效，请输入有效金额`);
-          $(`[data-plan-field="original_price_yuan"][data-plan-id="${basePlan.id}"]`, card)?.focus();
-          return;
-        }
-        const rawDays = Number($(`[data-plan-field="duration_days"][data-plan-id="${basePlan.id}"]`, card)?.value);
-        if (!Number.isFinite(rawDays) || Math.round(rawDays) < 1) {
-          toast(`套餐「${name}」有效天数必须为大于等于 1 的整数`);
-          $(`[data-plan-field="duration_days"][data-plan-id="${basePlan.id}"]`, card)?.focus();
-          return;
-        }
-        const badge = $(`[data-plan-field="badge"][data-plan-id="${basePlan.id}"]`, card)?.value.trim() || '';
-        nextPlans.push({
-          id: basePlan.id,
-          name,
-          price_fen: priceFen,
-          original_price_fen: origFen,
-          duration_days: Math.round(rawDays),
-          badge,
-          enabled: Boolean(basePlan.enabled),
-        });
+      const collected = collectVipPayloadFromForm();
+      if (collected.error) {
+        toast(collected.error);
+        collected.focusEl?.focus();
+        return;
       }
-
-      const iosGuideTitle =
-        $('#vip-ios-title', el)?.value.trim() || DEFAULT_VIP_MEMBERSHIP_SETTINGS.ios_guide_title;
-      const iosGuideText =
-        $('#vip-ios-text', el)?.value.trim() || DEFAULT_VIP_MEMBERSHIP_SETTINGS.ios_guide_text;
-
-      const nextValue = {
-        enabled: Boolean(draftVip.enabled),
-        free_preview_seconds: freePreviewSeconds,
-        plans: nextPlans,
-        ios_guide_title: iosGuideTitle,
-        ios_guide_text: iosGuideText,
-      };
+      const nextValue = collected.value;
 
       saveVipBtn.disabled = true;
       saveVipBtn.textContent = '保存中…';
